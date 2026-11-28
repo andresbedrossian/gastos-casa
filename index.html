@@ -389,7 +389,7 @@ var SIN_CONEXION = 'No se pudo conectar. Cerrá la app y volvé a abrirla.';
 var CHEVRON = '<svg viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6"/></svg>';
 var TILDE = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 var MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
-var PERIODOS = [['mes', 'Este mes'], ['ant', 'Mes anterior'], ['3', '3 meses'], ['6', '6 meses'], ['12', '12 meses'], ['todo', 'Todo']];
+var PERIODOS = [['mes', 'Este mes'], ['ant', 'Mes anterior'], ['3', '3 meses'], ['6', '6 meses'], ['12', '12 meses'], ['todo', 'Todo'], ['proy', 'Lo que viene']];
 // Día del gasto: texto AAAA-MM-DD. Sin elegir, es hoy (hora de Buenos Aires)
 function hoy() {
   try { return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }); } catch (e) { return new Date().toISOString().slice(0, 10); }
@@ -420,7 +420,7 @@ var ICONOS = [
 ];
 
 function nuevo() { return { pago: '', importe: '', concepto: '', detalle: '', mes: '', fecha: '', cuotas: 1 }; }
-function pagoNuevo() { return { pago: '', dolares: '', tc: '', fecha: '', mes: '' }; }
+function pagoNuevo() { return { pago: '', dolares: '', tc: '', tcMano: false, estado: '', fecha: '', mes: '' }; }
 function prestamoNuevo() { return { abierto: false, quien: '', moneda: 'Dólares', monto: '', tc: '', tcMano: false, fecha: '', estado: '', fila: 0, antes: 0 }; }
 function hayPrestamos() { return !!(E && E.prestamos && E.prestamos.hay); }
 function asistente() { return { g: nuevo(), paso: 'pago', volver: false, id: '', orig: null }; }
@@ -971,8 +971,43 @@ function ecoPago() {
     cs[i].setAttribute('aria-pressed', on ? 'true' : 'false');
   }
   $('pre-mes').value = mesPago();
-  eco.textContent = u > 0 && tc > 0 ? usd(u) + ' a ' + cambio(tc) + ' son ' + pesos(u * tc) + '. Entra en el reparto de ' + mesPago() + '.'
-    : 'El pago entra, por su valor en pesos, en el reparto del mes elegido.';
+  // El tipo de cambio se trae solo (dólar BNA del día del pago) y se puede cambiar a mano
+  var tcEl = $('pre-tc'), f = wp.fecha || hoy();
+  if (tcEl && document.activeElement !== tcEl) tcEl.value = miles(wp.tc);
+  var nota = wp.tcMano ? '' : wp.estado === 'buscando' ? ' Buscando el dólar BNA del ' + dia(f) + '…'
+    : wp.estado === 'falla' ? ' No pude traer el dólar BNA del ' + dia(f) + ': ponelo a mano.'
+    : wp.estado === 'ok' ? ' Tipo de cambio: dólar BNA (venta) del ' + dia(f) + '; lo podés cambiar.' : '';
+  eco.textContent = (u > 0 && tc > 0 ? usd(u) + ' a ' + cambio(tc) + ' son ' + pesos(u * tc) + '. Entra en el reparto de ' + mesPago() + '.'
+    : 'El pago entra, por su valor en pesos, en el reparto del mes elegido.') + nota;
+}
+// Dólar BNA (venta) de un día. Avisa con el valor, o con 0 si no lo pudo traer
+function pedirTC(f, listo) {
+  if (tcDia[f]) { listo(tcDia[f]); return; }
+  var pedir = function (url, sigue) {
+    try {
+      fetch(url).then(function (res) { if (!res.ok) throw new Error('sin dato'); return res.json(); })
+        .then(function (j) {
+          var v = cent(j && j.venta);
+          if (!(v > 0)) throw new Error('sin dato');
+          tcDia[f] = v;
+          listo(v);
+        }).catch(sigue);
+    } catch (e) { sigue(); }
+  };
+  pedir('https://api.argentinadatos.com/v1/cotizaciones/dolares/oficial/' + f.replace(/-/g, '/'), function () {
+    if (f === hoy()) pedir('https://dolarapi.com/v1/dolares/oficial', function () { listo(0); }); else listo(0);
+  });
+}
+// Pago de un préstamo: trae el dólar BNA del día del pago. Si se escribió un tipo de cambio a mano, no lo pisa
+function buscarTCPago() {
+  var f = wp.fecha || hoy();
+  if (wp.tcMano) return;
+  wp.tc = tcDia[f] ? String(tcDia[f]) : ''; wp.estado = 'buscando'; ecoPago();
+  pedirTC(f, function (v) {
+    if (wp.tcMano || (wp.fecha || hoy()) !== f) return;
+    if (v) { wp.tc = String(v); wp.estado = 'ok'; } else wp.estado = 'falla';
+    ecoPago();
+  });
 }
 
 // Préstamo nuevo: marca la moneda, muestra el tipo de cambio solo si es en pesos y dice cómo queda en dólares (sin volver a dibujar la pantalla)
@@ -994,7 +1029,7 @@ function ecoNuevo() {
   else {
     t = wl.tcMano ? '' : wl.estado === 'buscando' ? 'Buscando el dólar BNA del ' + dia(f) + '…'
       : wl.estado === 'falla' ? 'No pude traer el dólar BNA del ' + dia(f) + ': ponelo a mano.'
-      : wl.estado === 'ok' ? 'Dólar BNA (venta) del ' + dia(f) + '.' : '';
+      : wl.estado === 'ok' ? 'Dólar BNA (venta) del ' + dia(f) + '; lo podés cambiar.' : '';
     t = (m > 0 && tc > 0 ? pesos(m) + ' a ' + cambio(tc) + ' son ' + usd(m / tc) + ', que se suman a lo que falta devolver. ' : '') +
       (t || (m > 0 && tc > 0 ? '' : 'Los pesos se pasan a dólares con el dólar BNA (venta) de ese día.'));
   }
@@ -1007,20 +1042,10 @@ function buscarTC() {
   if (!vigente()) return;
   if (tcDia[f]) { wl.tc = String(tcDia[f]); wl.estado = 'ok'; ecoNuevo(); return; }
   wl.tc = ''; wl.estado = 'buscando'; ecoNuevo();
-  var mal = function () { if (vigente()) { wl.estado = 'falla'; ecoNuevo(); } };
-  var pedir = function (url, sigue) {
-    try {
-      fetch(url).then(function (res) { if (!res.ok) throw new Error('sin dato'); return res.json(); })
-        .then(function (j) {
-          var v = cent(j && j.venta);
-          if (!(v > 0)) throw new Error('sin dato');
-          tcDia[f] = v;
-          if (vigente()) { wl.tc = String(v); wl.estado = 'ok'; ecoNuevo(); }
-        }).catch(sigue);
-    } catch (e) { sigue(); }
-  };
-  pedir('https://api.argentinadatos.com/v1/cotizaciones/dolares/oficial/' + f.replace(/-/g, '/'), function () {
-    if (f === hoy()) pedir('https://dolarapi.com/v1/dolares/oficial', mal); else mal();
+  pedirTC(f, function (v) {
+    if (!vigente()) return;
+    if (v) { wl.tc = String(v); wl.estado = 'ok'; } else wl.estado = 'falla';
+    ecoNuevo();
   });
 }
 
@@ -1040,7 +1065,6 @@ function pintarPrestamos() {
   t += '</section>';
 
   if (P.deuda > 0.005) {
-    if (!wp.tc && pagos.length) wp.tc = String(pagos[0].tc);
     t += '<div class="card"><h2>Cargar un pago</h2>' +
       '<div class="campo"><span>Pagó</span><div class="chips">';
     E.integrantes.forEach(function (n) { t += '<button type="button" class="chip" data-a="pre-quien" data-v="' + esc(n) + '">' + esc(n) + '</button>'; });
@@ -1101,6 +1125,7 @@ function pintarPrestamos() {
   $('v-prestamos').innerHTML = t;
   ecoPago();
   ecoNuevo();
+  if (P.deuda > 0.005 && !wp.tc && !wp.tcMano && !wp.estado) buscarTCPago();
 }
 
 // ---------- Estadísticas ----------
@@ -1164,6 +1189,7 @@ function grafico(ks, porMes) {
 }
 
 function pintarStats() {
+  if (perSel === 'proy') { pintarProy(); return; }
   var ks = mesesDe(perSel), a = agrupar(ks), b = null, antes = '';
   if (perSel !== 'todo') {
     var ps = ks.map(function (k) { return sumaMes(k, -ks.length); });
@@ -1217,6 +1243,80 @@ function pintarStats() {
     });
     t += '</div>';
   }
+  $('v-stats').innerHTML = t;
+}
+
+// ---------- Proyección: cuotas ya cargadas y gastos fijos estimados de los meses que vienen ----------
+
+var FIJOS = /alquiler|expensas|internet|cable|luz|\bgas\b|\babl\b|aysa|agua|lili|seguro|cochera/i;
+function proyeccion() {
+  var act = claveDe(E.actual), cu = {}, compras = {}, fin = act, fj = {}, r = { meses: [], compras: [], fijos: [], sin: [], cuotas: 0, fijo: 0 };
+  E.gastos.forEach(function (x) {
+    var k = claveDe(x.mes);
+    if (x.anulado || !k || x.concepto === CONCEPTO_PRESTAMO) return;
+    if (x.cuota) {
+      if (k <= act) return;
+      cu[k] = (cu[k] || 0) + x.importe; r.cuotas += x.importe;
+      if (k > fin) fin = k;
+      var id = x.compra || x.id, c = compras[id];
+      if (!c) c = compras[id] = { nombre: x.detalle || x.concepto, pago: x.pago, valor: x.importe, faltan: 0, resto: 0, fin: k, prox: k };
+      c.faltan++; c.resto += x.importe;
+      if (k > c.fin) c.fin = k;
+      if (k < c.prox) { c.prox = k; c.valor = x.importe; }
+      return;
+    }
+    if (k > act || !FIJOS.test(x.concepto)) return;
+    // De cada gasto fijo vale el último mes terminado que lo tenga; si no hay, el mes en curso
+    var f = fj[x.concepto];
+    if (!f || (k > f.k && (k < act || f.k === act)) || (f.k === act && k < act)) f = fj[x.concepto] = { k: k, v: 0 };
+    if (k === f.k) f.v += x.importe;
+  });
+  Object.keys(fj).forEach(function (n) { r.fijos.push({ nombre: n, valor: cent(fj[n].v), k: fj[n].k }); r.fijo += fj[n].v; });
+  r.fijos.sort(function (a, b) { return b.valor - a.valor; });
+  r.fijo = cent(r.fijo); r.cuotas = cent(r.cuotas);
+  r.sin = conceptosOrdenados().filter(function (n) { return FIJOS.test(n) && !fj[n]; });
+  var hasta = Math.max(fin, sumaMes(act, 6));
+  for (var k = sumaMes(act, 1); k <= hasta; k = sumaMes(k, 1)) r.meses.push({ k: k, cuotas: cent(cu[k] || 0), fijo: r.fijo, total: cent((cu[k] || 0) + r.fijo) });
+  Object.keys(compras).forEach(function (id) { var c = compras[id]; c.resto = cent(c.resto); r.compras.push(c); });
+  r.compras.sort(function (a, b) { return a.fin - b.fin || b.resto - a.resto; });
+  return r;
+}
+function pintarProy() {
+  var p = proyeccion(), m0 = p.meses[0];
+  var t = '<h1 class="tit">Estadísticas</h1><div class="chips">';
+  PERIODOS.forEach(function (x) { t += '<button class="chip' + (x[0] === perSel ? ' sel' : '') + '" data-a="periodo" data-v="' + x[0] + '">' + x[1] + '</button>'; });
+  t += '</div><section class="hero"><h2>' + esc(etiquetaDeClave(m0.k)) + ' (estimado)</h2><div class="total">' + pesos(m0.total) + '</div>' +
+    '<div class="quien"><span>Cuotas ya cargadas</span><b>' + pesos(m0.cuotas) + '</b></div>' +
+    '<div class="quien"><span>Gastos fijos estimados</span><b>' + pesos(m0.fijo) + '</b></div></section>' +
+    '<p class="mut chico centro">Lo que ya está comprometido a hoy. No incluye supermercado, delivery, salidas ni otras compras.</p>';
+  if (!p.cuotas && !p.fijo) {
+    $('v-stats').innerHTML = t + '<div class="card"><p class="mut">Todavía no hay cuotas ni gastos fijos cargados para proyectar.</p></div>';
+    return;
+  }
+  var porMes = {};
+  p.meses.forEach(function (m) { porMes[m.k] = m.total; });
+  t += '<div class="card"><h2>Mes a mes</h2>' + grafico(p.meses.slice(0, 12).map(function (m) { return m.k; }), porMes);
+  p.meses.forEach(function (m) {
+    t += '<div class="fila"><span>' + etiquetaDeClave(m.k) + '<br><span class="mut chico">Cuotas ' + pesos(m.cuotas) + ' · Fijos ' + pesos(m.fijo) + '</span></span><b>' + pesos(m.total) + '</b></div>';
+  });
+  t += '</div>';
+  t += '<div class="card"><h2>Cuotas en curso</h2>';
+  if (!p.compras.length) t += '<p class="mut">No hay compras en cuotas con cuotas por delante.</p>';
+  p.compras.forEach(function (c) {
+    t += '<div class="fila"><span>' + punto(c.pago) + ' ' + esc(c.nombre) + '<br><span class="mut chico">' + esc(c.pago) + ' · ' + pesos(c.valor) + ' por mes · ' +
+      (c.faltan === 1 ? 'falta 1 cuota' : 'faltan ' + c.faltan + ' cuotas') + ' · termina en ' + etiquetaDeClave(c.fin) + '</span></span><b>' + pesos(c.resto) + '</b></div>';
+  });
+  if (p.compras.length) t += '<div class="fila"><span class="mut">Falta pagar en cuotas</span><b>' + pesos(p.cuotas) + '</b></div>';
+  t += '</div>';
+  t += '<div class="card"><h2>Gastos fijos estimados</h2>';
+  if (!p.fijos.length) t += '<p class="mut">Todavía no hay gastos fijos cargados.</p>';
+  p.fijos.forEach(function (f) {
+    t += '<div class="concepto">' + icono(f.nombre) + '<div class="cuerpo"><div class="linea"><span>' + esc(f.nombre) + '</span><b>' + pesos(f.valor) + '</b></div>' +
+      '<div class="sublinea"><span>Según ' + etiquetaDeClave(f.k) + '</span></div></div></div>';
+  });
+  if (p.fijos.length) t += '<div class="fila"><span class="mut">Total por mes</span><b>' + pesos(p.fijo) + '</b></div>';
+  t += '<p class="mut chico">Es una estimación: repite lo último que se pagó de cada uno, sin aumentos.' +
+    (p.sin.length ? ' Sin datos todavía: ' + esc(p.sin.join(', ')) + '.' : '') + '</p></div>';
   $('v-stats').innerHTML = t;
 }
 
@@ -1514,7 +1614,8 @@ function tecleo(a, b) {
 function anotar(el, c) {
   var quien = el.getAttribute('data-ing');
   if (el.id === 'in-importe') { W().g.importe = c; ecoCuotas(); }
-  else if (el.id === 'pre-usd' || el.id === 'pre-tc') { wp[el.id === 'pre-usd' ? 'dolares' : 'tc'] = c; ecoPago(); }
+  else if (el.id === 'pre-usd') { wp.dolares = c; ecoPago(); }
+  else if (el.id === 'pre-tc') { wp.tc = c; wp.tcMano = c !== ''; wp.estado = ''; ecoPago(); }
   else if (el.id === 'pn-monto') { wl.monto = c; ecoNuevo(); }
   else if (el.id === 'pn-tc') { wl.tc = c; wl.tcMano = c !== ''; if (!c) wl.estado = ''; ecoNuevo(); }
   else if (quien) {
@@ -1557,7 +1658,7 @@ document.addEventListener('change', function (ev) {
   var el = ev.target, w = W();
   if (el.id === 'sel-cuotas') { if (el.value) w.g.cuotas = Number(el.value); ecoCuotas(); return; }
   // Pago de préstamo: al cambiar el día, el mes lo acompaña; el mes también se puede elegir a mano
-  if (el.id === 'pre-fecha') { if (el.value.length === 10) { wp.fecha = el.value; wp.mes = ''; } else el.value = wp.fecha || hoy(); ecoPago(); return; }
+  if (el.id === 'pre-fecha') { if (el.value.length === 10) { wp.fecha = el.value; wp.mes = ''; } else el.value = wp.fecha || hoy(); ecoPago(); buscarTCPago(); return; }
   if (el.id === 'pre-mes') { wp.mes = el.value; ecoPago(); return; }
   // Préstamo nuevo: al cambiar el día se busca el dólar BNA de ese día
   if (el.id === 'pn-fecha') { if (el.value.length === 10 && el.value <= hoy()) wl.fecha = el.value; else el.value = wl.fecha || hoy(); ecoNuevo(); buscarTC(); return; }
