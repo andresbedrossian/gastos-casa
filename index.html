@@ -356,6 +356,82 @@ var google = { script: { run: (function armar(ok, mal) {
   });
   return o;
 })() } };
+
+// ---------- Avisos: notificaciones cuando el otro carga algo ----------
+var AV = { estado: 'cargando', ocupado: false };
+function apiDirecta(fn, arg) {
+  return fetch(API_URL, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ fn: fn, arg: arg === undefined ? null : arg, clave: claveGuardada() }) })
+    .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function (res) { if (!res || !res.ok) throw new Error((res && res.error) || 'No se pudo completar.'); return res; });
+}
+function avisosSoporte() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+function avisosPintar() { if (typeof vista !== 'undefined' && vista === 'historico' && typeof E !== 'undefined' && E && !E.parcial) pintar(); }
+function avisosDatos(sub) { var j = sub.toJSON(); return { endpoint: sub.endpoint, p256dh: (j.keys || {}).p256dh || '', auth: (j.keys || {}).auth || '' }; }
+function avisosIniciar() {
+  if (!avisosSoporte()) { AV.estado = 'nosoporta'; return; }
+  navigator.serviceWorker.register('sw.js').then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) {
+    if (Notification.permission === 'denied') AV.estado = 'bloqueado';
+    else if (sub && Notification.permission === 'granted') {
+      AV.estado = 'activo';
+      // Una vez por día se vuelve a anotar el celular, por si la planilla lo perdió
+      var hoyAv = new Date().toISOString().slice(0, 10), visto = '';
+      try { visto = localStorage.getItem('gc_avisos') || ''; } catch (e) {}
+      if (visto !== hoyAv && claveGuardada()) apiDirecta('apiAvisosAlta', avisosDatos(sub)).then(function () { try { localStorage.setItem('gc_avisos', hoyAv); } catch (e) {} }).catch(function () {});
+    } else AV.estado = 'apagado';
+    avisosPintar();
+  }).catch(function () { AV.estado = 'nosoporta'; avisosPintar(); });
+}
+function b64aBytes(t) {
+  var b = atob(t.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((t.length + 3) % 4)), o = new Uint8Array(b.length);
+  for (var i = 0; i < b.length; i++) o[i] = b.charCodeAt(i);
+  return o;
+}
+function tarjetaAvisos() {
+  var t = '<div class="card"><h2>Avisos</h2>';
+  if (AV.estado === 'nosoporta') t += '<p class="mut">Los avisos llegan solo a la app instalada en la pantalla de inicio (en iPhone, con iOS 16.4 o más nuevo).</p>';
+  else if (AV.estado === 'bloqueado') t += '<p class="mut">Los avisos están bloqueados en este celular. Se habilitan en Ajustes &gt; Notificaciones &gt; Gastos casa.</p>';
+  else if (AV.estado === 'activo') t += '<p class="mut">Activados: este celular avisa cuando el otro carga un gasto, un préstamo o un pago del préstamo.</p>' +
+    '<button class="btn" data-a="avisos-probar"' + (AV.ocupado ? ' disabled' : '') + '>Mandarme un aviso de prueba</button>' +
+    '<button class="btn fant" data-a="avisos-baja"' + (AV.ocupado ? ' disabled' : '') + '>Desactivar en este celular</button>';
+  else if (AV.estado === 'apagado') t += '<p class="mut">Recibí una notificación cuando el otro carga un gasto, un préstamo o un pago del préstamo.</p>' +
+    '<button class="btn prim" data-a="avisos-alta"' + (AV.ocupado ? ' disabled' : '') + '>Activar avisos</button>';
+  else t += '<p class="mut">Revisando…</p>';
+  return t + '</div>';
+}
+function accionAvisos(a) {
+  if (AV.ocupado) return;
+  var fin = function (texto) { AV.ocupado = false; if (texto) aviso(texto); avisosPintar(); };
+  var error = function (e) { fin(String((e && e.message) || e)); };
+  if (a === 'avisos-alta') {
+    AV.ocupado = true;
+    // El permiso se pide acá mismo, en el toque (el iPhone no lo permite de otra forma)
+    var permiso;
+    try { permiso = Notification.requestPermission(); } catch (e) { error(e); return; }
+    Promise.resolve(permiso).then(function (p) {
+      if (p !== 'granted') { AV.estado = p === 'denied' ? 'bloqueado' : 'apagado'; fin(p === 'denied' ? 'No diste permiso para los avisos.' : ''); return; }
+      return apiDirecta('apiAvisosEstado', {}).then(function (res) {
+        return navigator.serviceWorker.ready.then(function (reg) {
+          return reg.pushManager.getSubscription().then(function (vieja) {
+            // Si quedó una suscripción de otra clave, se renueva
+            return vieja ? vieja.unsubscribe().catch(function () {}) : null;
+          }).then(function () { return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64aBytes(res.clave) }); });
+        });
+      }).then(function (sub) { return apiDirecta('apiAvisosAlta', avisosDatos(sub)); })
+        .then(function () { AV.estado = 'activo'; try { localStorage.setItem('gc_avisos', new Date().toISOString().slice(0, 10)); } catch (e) {} fin('Avisos activados.'); });
+    }).catch(error);
+  } else if (a === 'avisos-probar') {
+    AV.ocupado = true; avisosPintar();
+    apiDirecta('apiAvisosProbar', {}).then(function () { fin('Listo: te tiene que llegar en unos segundos.'); }).catch(error);
+  } else if (a === 'avisos-baja') {
+    AV.ocupado = true; avisosPintar();
+    navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) {
+      if (!sub) return;
+      return apiDirecta('apiAvisosBaja', { endpoint: sub.endpoint }).catch(function () {}).then(function () { return sub.unsubscribe(); });
+    }).then(function () { AV.estado = 'apagado'; fin('Avisos desactivados en este celular.'); }).catch(error);
+  }
+}
+avisosIniciar();
 </script>
 <script>
 var E = null;
@@ -948,7 +1024,7 @@ function pintarHistorico() {
     t += '<button class="tema' + (x[0] === tema ? ' sel' : '') + '" data-a="tema" data-v="' + x[0] + '"><span>' +
       '<i style="background:' + x[2] + '"></i><i style="background:' + x[3] + '"></i><i style="background:' + x[4] + '"></i></span>' + x[1] + '</button>';
   });
-  t += '</div></div>';
+  t += '</div></div>' + tarjetaAvisos();
   $('v-historico').innerHTML = t;
 }
 
@@ -1467,6 +1543,7 @@ function guardarEdicion() {
 }
 
 function accion(a, v) {
+  if (a.indexOf('avisos-') === 0) { accionAvisos(a); return; }
   if (a === 'vista') {
     vista = v; we = null;
     if (v === 'cargar' && enviado) { enviado = null; }
