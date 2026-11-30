@@ -480,7 +480,7 @@ function colorG(n) {
   return i < 0 ? 'var(--mut)' : 'var(--c' + (i % 3 + 1) + ')';
 }
 function compacto(n) {
-  return n >= 1e6 ? '$' + (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? '$' + Math.round(n / 1e3) + 'K' : pesos(n);
+  return n >= 1e6 ? '$' + (n / 1e6).toFixed(1).replace('.', ',') + 'M' : n >= 1e4 ? '$' + Math.round(n / 1e3) + 'K' : pesos(n);
 }
 var ICONOS = [
   [/s[uú]per|comida|mercado|almac[eé]n|verduler/i, '<path d="M3.5 4.5h2l2.2 9.6a1.2 1.2 0 0 0 1.2.9h7.6a1.2 1.2 0 0 0 1.2-.9l1.3-5.6H6.7"/><circle cx="9.6" cy="18.8" r="1.2"/><circle cx="16.4" cy="18.8" r="1.2"/>'],
@@ -507,11 +507,11 @@ function esc(s) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
   });
 }
-// Números: coma en los miles y punto en los decimales. Los centavos se muestran solo si hay
+// Números: punto en los miles y coma en los decimales (1.234,56). Los centavos se muestran solo si hay
 function cent(n) { return Math.round((Number(n) || 0) * 100) / 100; }
-function pesos(n) { n = cent(n); return '$' + n.toLocaleString('en-US', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }); }
-function usd(n) { return 'usd ' + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
-function cambio(n) { return (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 }); }
+function pesos(n) { n = cent(n); return '$' + n.toLocaleString('de-DE', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }); }
+function usd(n) { return 'usd ' + (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function cambio(n) { return (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('de-DE', { maximumFractionDigits: 2 }); }
 // Lee un número que viene de afuera (pegado), esté escrito como esté: "1.234,56", "1,234.56", "$ 46.684,24", "1.900.000".
 // Con punto y coma, el último es el decimal. Con uno solo, es el decimal salvo que separe miles (justo tres cifras atrás y hasta tres adelante).
 // Con varios iguales, separan miles.
@@ -527,21 +527,22 @@ function numero(t) {
 }
 // Un importe como texto simple, sin separadores de miles: 1234.5 -> "1234.5" (vacío si es cero)
 function canon(n) { n = cent(n); return n > 0 ? String(n) : ''; }
-// Lo que se va tecleando en un campo de importe. El punto es el decimal; la coma recién tecleada también
-// (el teclado del iPhone trae coma), y las comas de los miles las pone la app. Hasta dos decimales.
+// Lo que se va tecleando en un campo de importe. La coma es el decimal; el punto recién tecleado también
+// (por si el teclado trae punto), y los puntos de los miles los pone la app. Hasta dos decimales.
+// Devuelve el texto simple ("1234.5"), que es como se guarda.
 function escrito(v) {
   v = String(v).replace(/[^0-9.,]/g, '');
-  if (v.indexOf('.') < 0 && /,$/.test(v)) v = v.slice(0, -1) + '.';
-  var p = v.indexOf('.');
+  if (v.indexOf(',') < 0 && /\.$/.test(v)) v = v.slice(0, -1) + ',';
+  var p = v.indexOf(',');
   var e = (p < 0 ? v : v.slice(0, p)).replace(/\D/g, '').replace(/^0+/, '').slice(0, 10);
   return p < 0 ? e : (e || '0') + '.' + v.slice(p + 1).replace(/\D/g, '').slice(0, 2);
 }
-// Muestra un importe que se está escribiendo ("1234.5") con coma en los miles: "1,234.5"
+// Muestra un importe que se está escribiendo ("1234.5") con punto en los miles y coma en los decimales: "1.234,5"
 function miles(c) {
   if (c === '' || c === undefined || c === null) return '';
   c = String(c);
   var p = c.indexOf('.');
-  return Number(p < 0 ? c : c.slice(0, p)).toLocaleString('en-US') + (p < 0 ? '' : c.slice(p));
+  return Number(p < 0 ? c : c.slice(0, p)).toLocaleString('de-DE') + (p < 0 ? '' : ',' + c.slice(p + 1));
 }
 // Valor de cada cuota (las cuotas se parten al centavo; lo que sobra va a la primera)
 function cuotaDe(importe, n) { return Math.floor(Math.round(Number(importe) * 100) / n) / 100; }
@@ -779,7 +780,7 @@ function pintarAsistente(c, w) {
   } else if (paso === 'importe') {
     t += '<h1>¿Cuánto?</h1><div class="monto"><span>$</span>' +
       '<input id="in-importe" data-num inputmode="decimal" autocomplete="off" value="' + miles(g.importe) + '"></div>' +
-      '<div class="eco" id="eco-importe">Centavos con punto o coma</div>';
+      '<div class="eco" id="eco-importe">Centavos con coma</div>';
     // Las cuotas se eligen acá mismo (por defecto, contado). Al editar no: cada cuota ya es un gasto aparte
     if (!ed) {
       t += '<div class="cuo"><span class="cuo-t">Cuotas</span><div class="chips" id="cuo">';
@@ -858,7 +859,7 @@ function ecoCuotas(centrar) {
   }
   otra.value = sel ? '' : String(n);
   otra.className = 'chip' + (sel ? '' : ' sel');
-  eco.textContent = n > 1 ? n + ' cuotas' + (imp >= n ? ' de ' + pesos(cuotaDe(imp, n)) : '') : 'Centavos con punto o coma';
+  eco.textContent = n > 1 ? n + ' cuotas' + (imp >= n ? ' de ' + pesos(cuotaDe(imp, n)) : '') : 'Centavos con coma';
   if (centrar) { var el = sel || otra; caja.scrollLeft = Math.max(0, el.offsetLeft - (caja.clientWidth - el.offsetWidth) / 2); }
 }
 
@@ -960,7 +961,7 @@ function pintarReparto() {
   var pendiente = E.abiertos[0] !== E.actual ? E.abiertos[0] : null;
   if (c.hayIng) {
     E.integrantes.forEach(function (n, i) {
-      t += '<div class="fila"><span>Le toca a ' + esc(n) + ' <span class="mut">' + (c.pct[i] * 100).toFixed(2) + '%</span></span><b>' + pesos(c.corr[i]) + '</b></div>';
+      t += '<div class="fila"><span>Le toca a ' + esc(n) + ' <span class="mut">' + (c.pct[i] * 100).toFixed(2).replace('.', ',') + '%</span></span><b>' + pesos(c.corr[i]) + '</b></div>';
     });
     t += '<div class="resultado">' + esc(resultado(c.saldo)) + '</div>';
   }
@@ -997,7 +998,7 @@ function pintarHistorico() {
       });
       nombres.forEach(function (n) {
         t += '<div class="sub"><h2>' + punto(n) + ' ' + esc(n) + '</h2>' +
-          '<div class="fila"><span>Cobró</span><b>' + pesos(h['Ingreso ' + n]) + ' <span class="mut">' + ((Number(h['% ' + n]) || 0) * 100).toFixed(2) + '%</span></b></div>' +
+          '<div class="fila"><span>Cobró</span><b>' + pesos(h['Ingreso ' + n]) + ' <span class="mut">' + ((Number(h['% ' + n]) || 0) * 100).toFixed(2).replace('.', ',') + '%</span></b></div>' +
           '<div class="fila"><span>Pagó</span><b>' + pesos(h['Pagó ' + n]) + '</b></div>' +
           '<div class="fila"><span>Le tocaba</span><b>' + pesos(h['Le corresponde ' + n]) + '</b></div></div>';
       });
@@ -1240,10 +1241,10 @@ function rango(ks) {
 }
 function variacion(ahora, antes) {
   if (!(antes > 0)) return ahora > 0 ? 'nuevo' : '';
-  var p = (ahora - antes) / antes * 100, t = Math.abs(p).toFixed(Math.abs(p) < 10 ? 1 : 0) + '%';
+  var p = (ahora - antes) / antes * 100, t = Math.abs(p).toFixed(Math.abs(p) < 10 ? 1 : 0).replace('.', ',') + '%';
   return p > 0.05 ? '▲ ' + t : p < -0.05 ? '▼ ' + t : 'igual';
 }
-function pct(parte, total) { return total > 0 ? (parte / total * 100).toFixed(1) + '%' : '0%'; }
+function pct(parte, total) { return total > 0 ? (parte / total * 100).toFixed(1).replace('.', ',') + '%' : '0%'; }
 
 // Columnas con el total de cada mes: un solo color, valor a la vista en el mes más alto y en el último
 function grafico(ks, porMes) {
