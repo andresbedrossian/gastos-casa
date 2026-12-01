@@ -269,6 +269,33 @@ select.chip { -webkit-appearance: none; appearance: none; font: inherit; font-si
 .campo select:focus, .campo input[type=date]:focus { border-color: var(--acc); }
 .campo .chips { padding: 0; justify-content: flex-end; }
 .tip { position: fixed; z-index: 40; pointer-events: none; background: var(--ink); color: var(--bg); padding: 7px 10px; border-radius: 10px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.app { position: relative; }
+.campana {
+  position: absolute; z-index: 5; top: calc(18px + env(safe-area-inset-top)); right: 16px; width: 40px; height: 40px; padding: 0; border-radius: 50%;
+  border: 0; background: var(--card); color: var(--ink); box-shadow: var(--sombra); display: flex; align-items: center; justify-content: center;
+}
+.campana svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.campana:active { transform: scale(0.95); }
+.globo {
+  position: absolute; top: -5px; right: -6px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; border: 2px solid var(--bg);
+  background: var(--warn); color: #ffffff; font: 700 11.5px/16px var(--sans); text-align: center; box-sizing: border-box;
+}
+.tope { padding-right: 50px; }
+.vista > .chips:first-child { margin-right: 50px; }
+.vista > h1.tit:first-child, .vista > .card:first-child > h1.tit:first-child { padding-right: 50px; }
+.modal .caja.reg { height: 88vh; height: 88dvh; display: flex; flex-direction: column; padding-bottom: 0; }
+.reg-tope { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.reg-tope h3 { margin: 0; }
+.reg-cerrar { border: 0; background: var(--bg); color: var(--ink); width: 36px; height: 36px; border-radius: 50%; font-size: 20px; line-height: 1; flex: none; }
+.reg-lista { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; margin: 10px -16px 0; padding: 0 16px calc(24px + env(safe-area-inset-bottom)); }
+.reg-dia { margin: 16px 0 4px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--mut); }
+.reg-it { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.reg-it .av { width: 34px; height: 34px; font-size: 16px; margin-top: 1px; }
+.reg-it .av.nadie { background: var(--line); color: var(--mut); }
+.reg-tx { flex: 1; min-width: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
+.reg-mt { display: block; margin-top: 3px; font-size: 12.5px; color: var(--mut); }
+.reg-it.nuevo .reg-tx { font-weight: 600; }
+.reg-it.nuevo .reg-mt::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); margin-right: 6px; vertical-align: 1px; }
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { .paso, .tilde, .aviso, .modal .caja { animation: none; } }
 </style>
@@ -276,6 +303,7 @@ select.chip { -webkit-appearance: none; appearance: none; font: inherit; font-si
 <body>
 <script>try { document.documentElement.setAttribute('data-tema', localStorage.getItem('gc_tema') === 'ciruela' ? 'ciruela' : 'bosque'); } catch (e) { document.documentElement.setAttribute('data-tema', 'bosque'); }</script>
 <div class="app">
+  <button class="campana" id="campana" data-a="registro-abrir" aria-label="Movimientos"><svg viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg><span class="globo" id="globo" hidden></span></button>
   <div id="cola"></div>
   <main id="v-cargar" class="vista"></main>
   <main id="v-editar" class="vista"></main>
@@ -296,6 +324,13 @@ select.chip { -webkit-appearance: none; appearance: none; font: inherit; font-si
 <div id="velo" class="velo" hidden><div class="rueda"></div></div>
 <div id="aviso" class="aviso" hidden></div>
 <div id="tip" class="tip" hidden></div>
+<div id="registro" class="modal" hidden>
+  <div class="caja reg" role="dialog" aria-labelledby="reg-tit">
+    <div class="reg-tope"><h3 id="reg-tit">Movimientos</h3><button class="reg-cerrar" data-a="registro-cerrar" aria-label="Cerrar">&times;</button></div>
+    <p class="mut" style="margin:4px 0 0">Todo lo que se cargó, editó o borró, con quién y cuándo. Lo nuevo del otro aparece marcado.</p>
+    <div id="reg-lista" class="reg-lista"></div>
+  </div>
+</div>
 <div id="modal" class="modal" hidden>
   <div class="caja">
     <h3 id="m-tit"></h3>
@@ -391,10 +426,10 @@ function tarjetaAvisos() {
   var t = '<div class="card"><h2>Avisos</h2>';
   if (AV.estado === 'nosoporta') t += '<p class="mut">Los avisos llegan solo a la app instalada en la pantalla de inicio (en iPhone, con iOS 16.4 o más nuevo).</p>';
   else if (AV.estado === 'bloqueado') t += '<p class="mut">Los avisos están bloqueados en este celular. Se habilitan en Ajustes &gt; Notificaciones &gt; Gastos casa.</p>';
-  else if (AV.estado === 'activo') t += '<p class="mut">Activados: este celular avisa cuando el otro carga un gasto, un préstamo o un pago del préstamo.</p>' +
+  else if (AV.estado === 'activo') t += '<p class="mut">Activados: este celular avisa cuando el otro carga, edita o borra un gasto, un préstamo o un pago del préstamo.</p>' +
     '<button class="btn" data-a="avisos-probar"' + (AV.ocupado ? ' disabled' : '') + '>Mandarme un aviso de prueba</button>' +
     '<button class="btn fant" data-a="avisos-baja"' + (AV.ocupado ? ' disabled' : '') + '>Desactivar en este celular</button>';
-  else if (AV.estado === 'apagado') t += '<p class="mut">Recibí una notificación cuando el otro carga un gasto, un préstamo o un pago del préstamo.</p>' +
+  else if (AV.estado === 'apagado') t += '<p class="mut">Recibí una notificación cuando el otro carga, edita o borra un gasto, un préstamo o un pago del préstamo.</p>' +
     '<button class="btn prim" data-a="avisos-alta"' + (AV.ocupado ? ' disabled' : '') + '>Activar avisos</button>';
   else t += '<p class="mut">Revisando…</p>';
   return t + '</div>';
@@ -432,6 +467,94 @@ function accionAvisos(a) {
   }
 }
 avisosIniciar();
+
+// ---------- Registro: campanita con el número de lo que hizo el otro y no viste, y la lista de movimientos ----------
+var RG = { n: 0, abierto: false, items: null, visto: 0, yo: '', error: '' };
+function registroCuenta(n) {
+  if (n === null || n === undefined || isNaN(Number(n))) return;
+  RG.n = Math.max(0, Number(n));
+  var g = document.getElementById('globo'), c = document.getElementById('campana');
+  if (g) { g.hidden = !RG.n; g.textContent = RG.n > 99 ? '99+' : String(RG.n); }
+  if (c) c.setAttribute('aria-label', 'Movimientos' + (RG.n ? ', ' + RG.n + ' sin ver' : ''));
+  try { if (RG.n && navigator.setAppBadge) navigator.setAppBadge(RG.n); else if (navigator.clearAppBadge) navigator.clearAppBadge(); } catch (e) {}
+}
+function registroHora(ts) {
+  try { return new Date(ts).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'America/Argentina/Buenos_Aires' }); } catch (e) { return ''; }
+}
+function registroDiaClave(ts) {
+  try { return new Date(ts).toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }); } catch (e) { return new Date(ts).toISOString().slice(0, 10); }
+}
+function registroDiaTexto(k) {
+  var h = registroDiaClave(Date.now()), ay = registroDiaClave(Date.now() - 864e5);
+  if (k === h) return 'Hoy';
+  if (k === ay) return 'Ayer';
+  var dias = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+  var d = new Date(k + 'T12:00:00Z');
+  return dias[d.getUTCDay()] + ' ' + k.slice(8, 10) + '/' + k.slice(5, 7);
+}
+var REG_ORIGEN = { 'Buzón': 'por el buzón', 'Web': 'desde la web', 'Reconstruido': 'reconstruido' };
+function registroPintar() {
+  var el = document.getElementById('reg-lista');
+  if (!el) return;
+  if (RG.error) { el.innerHTML = '<p class="mut">' + esc(RG.error) + '</p><button class="btn" data-a="registro-abrir">Reintentar</button>'; return; }
+  if (!RG.items) { el.innerHTML = '<p class="mut espera">Cargando…</p>'; return; }
+  if (!RG.items.length) { el.innerHTML = '<p class="mut">Todavía no hay movimientos.</p>'; return; }
+  var t = '', dia = '';
+  RG.items.forEach(function (x) {
+    var k = registroDiaClave(x.ts);
+    if (k !== dia) { dia = k; t += '<div class="reg-dia">' + registroDiaTexto(k) + '</div>'; }
+    var nuevo = x.ts > RG.visto && x.quien !== RG.yo;
+    var meta = registroHora(x.ts) + (REG_ORIGEN[x.origen] ? ' · ' + REG_ORIGEN[x.origen] : '');
+    t += '<div class="reg-it' + (nuevo ? ' nuevo' : '') + '">' +
+      (x.quien ? avatar(x.quien) : '<span class="av nadie">·</span>') +
+      '<div class="reg-tx">' + esc(x.texto) + '<span class="reg-mt">' + esc(meta) + '</span></div></div>';
+  });
+  el.innerHTML = t;
+}
+function registroAbrir() {
+  RG.abierto = true; RG.error = '';
+  document.getElementById('registro').hidden = false;
+  registroPintar();
+  if (!claveGuardada()) { pedirClave(); return; }
+  apiDirecta('apiRegistro', {}).then(function (res) {
+    RG.items = res.items || []; RG.visto = Number(res.visto) || 0; RG.yo = res.yo || '';
+    registroPintar();
+    var hasta = RG.items.length ? RG.items[0].ts : 0;
+    registroCuenta(0);
+    if (hasta) apiDirecta('apiRegistroVisto', { hasta: hasta }).then(function (v) { if (!RG.abierto) registroCuenta(v.noVistos); }).catch(function () {});
+  }).catch(function (e) { RG.error = String((e && e.message) || e); registroPintar(); });
+}
+function registroCerrar() {
+  RG.abierto = false;
+  document.getElementById('registro').hidden = true;
+  // Lo marcado como nuevo deja de estarlo la próxima vez que se abre
+  if (RG.items && RG.items.length) RG.visto = Math.max(RG.visto, RG.items[0].ts);
+}
+function accionRegistro(a) {
+  if (a === 'registro-abrir') registroAbrir();
+  else if (a === 'registro-cerrar') registroCerrar();
+}
+// Al volver a la app, se actualiza el número
+function registroRevisar() {
+  if (!claveGuardada()) return;
+  apiDirecta('apiRegistro', { cuenta: true }).then(function (res) { if (!RG.abierto) registroCuenta(res.noVistos); }).catch(function () {});
+}
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') registroRevisar(); });
+// Tocar fuera de la lista la cierra
+document.addEventListener('click', function (ev) { if (ev.target && ev.target.id === 'registro') registroCerrar(); });
+// Mensajes del service worker: llegó un aviso (trae el número) o se tocó una notificación
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', function (ev) {
+    var d = ev.data || {};
+    if (d.registro !== undefined && !RG.abierto) registroCuenta(d.registro);
+    if (d.abrir === 'registro') registroAbrir();
+  });
+}
+// Abierta desde una notificación: muestra la lista
+if (/[?&]registro=1/.test(location.search)) {
+  try { history.replaceState(null, '', location.pathname); } catch (e) {}
+  setTimeout(function () { if (document.getElementById('registro')) registroAbrir(); }, 0);
+}
 </script>
 <script>
 var E = null;
@@ -584,6 +707,7 @@ function aviso(texto) {
 }
 function recibir(res) {
   E = res; falla = '';
+  registroCuenta(res && res.registro ? res.registro.noVistos : null);
   try {
     localStorage.setItem('gc_base', JSON.stringify({ actual: res.actual, siguiente: res.siguiente, abiertos: res.abiertos,
       integrantes: res.integrantes, conceptos: res.conceptos, pre: hayPrestamos() }));
@@ -1545,6 +1669,7 @@ function guardarEdicion() {
 
 function accion(a, v) {
   if (a.indexOf('avisos-') === 0) { accionAvisos(a); return; }
+  if (a.indexOf('registro-') === 0) { accionRegistro(a); return; }
   if (a === 'vista') {
     vista = v; we = null;
     if (v === 'cargar' && enviado) { enviado = null; }
