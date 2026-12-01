@@ -7,7 +7,14 @@ self.addEventListener('push', function (ev) {
     if (!sub) return [];
     return fetch(API_URL, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ fn: 'apiAvisosPendientes', arg: { endpoint: sub.endpoint } }) })
-      .then(function (r) { return r.json(); }).then(function (j) { return (j && j.avisos) || []; });
+      .then(function (r) { return r.json(); }).then(function (j) {
+        // El número de movimientos del otro sin ver: en el ícono y en la app abierta
+        if (j && typeof j.noVistos === 'number') {
+          try { if (self.navigator.setAppBadge) { if (j.noVistos) self.navigator.setAppBadge(j.noVistos); else self.navigator.clearAppBadge(); } } catch (e) {}
+          self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (cs) { cs.forEach(function (c) { c.postMessage({ registro: j.noVistos }); }); });
+        }
+        return (j && j.avisos) || [];
+      });
   }).catch(function () { return []; }).then(function (lista) {
     // Siempre se muestra algo: si no se pudo traer el detalle, un aviso general
     if (!lista.length) lista = [{ titulo: 'Gastos casa', texto: 'Hay un movimiento nuevo.' }];
@@ -19,7 +26,7 @@ self.addEventListener('push', function (ev) {
 self.addEventListener('notificationclick', function (ev) {
   ev.notification.close();
   ev.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (cs) {
-    for (var i = 0; i < cs.length; i++) if ('focus' in cs[i]) return cs[i].focus();
-    return self.clients.openWindow('./?v=resumen');
+    for (var i = 0; i < cs.length; i++) if ('focus' in cs[i]) { cs[i].postMessage({ abrir: 'registro' }); return cs[i].focus(); }
+    return self.clients.openWindow('./?registro=1');
   }));
 });
