@@ -21,7 +21,7 @@
   --bg: #f3f1e8; --card: #ffffff; --ink: #1e2a24; --mut: #76807a; --line: #e5e3d8;
   --acc: #2e5e4e; --acc-ink: #ffffff; --soft: #e3eee8;
   --hero: #234a3d; --hero-ink: #f4f1e8; --hero-mut: #a8c2b6; --lum: #e3b04b;
-  --p1: #6fc3a8; --p2: #e9c46a; --p3: #8fb3e8; --pn: #bcc2c6;
+  --p1: #6fc3a8; --p2: #e9c46a; --p3: #8fb3e8; --pn: #bcc2c6; --rg: #d6a2c2;
   --warn: #d5412e; --ok: #2f9e6e;
   --c1: #04896c; --c2: #cca541; --c3: #5a8dd7; --cb: var(--acc);
   --sombra: 0 1px 2px rgba(20, 24, 40, 0.04), 0 10px 28px rgba(20, 24, 40, 0.07);
@@ -563,7 +563,7 @@ var pasos = ['pago', 'importe', 'concepto', 'detalle', 'resumen'];
 // Cantidades de cuotas que se ofrecen con un toque (1 = contado); el resto, con "Otra"
 var CUOTAS = [1, 2, 3, 6, 9, 12, 18, 24];
 // Préstamos (igual que en el servidor): lo pagado por "Préstamo" no entra en el reparto del mes; los pagos del préstamo van con el concepto "Préstamos"
-var PAGO_PRESTAMO = 'Préstamo', CONCEPTO_PRESTAMO = 'Préstamos';
+var PAGO_PRESTAMO = 'Préstamo', CONCEPTO_PRESTAMO = 'Préstamos', PAGO_REGALO = 'Regalo';
 // wp: el pago de préstamo que se está por cargar
 var wp = pagoNuevo();
 // wl: el préstamo nuevo que se está por anotar. tcDia: dólar BNA ya consultado, por día
@@ -684,6 +684,7 @@ function fecha(ms) {
 }
 function color(n) {
   if (n === PAGO_PRESTAMO) return 'var(--pn)';
+  if (n === PAGO_REGALO) return 'var(--rg)';
   var i = E ? E.integrantes.indexOf(n) : -1;
   return 'var(--p' + ((i < 0 ? 2 : i % 3) + 1) + ')';
 }
@@ -763,23 +764,24 @@ function confirmar(titulo, texto, textoOk, fn, rojo) {
 
 function calc(mes, ingresos) {
   var gs = E.gastos.filter(function (x) { return x.mes === mes && !x.anulado; });
-  var pago = E.integrantes.map(function () { return 0; }), con = {}, total = 0, suma = 0, prestado = 0;
+  var pago = E.integrantes.map(function () { return 0; }), con = {}, total = 0, suma = 0, prestado = 0, regalado = 0;
   gs.forEach(function (x) {
     var i = E.integrantes.indexOf(x.pago);
     if (i >= 0) pago[i] += x.importe;
     if (x.pago === PAGO_PRESTAMO) prestado += x.importe;
+    if (x.pago === PAGO_REGALO) regalado += x.importe;
     con[x.concepto] = (con[x.concepto] || 0) + x.importe;
     total += x.importe;
   });
   // Las sumas se redondean al centavo (sumar decimales deja restos)
-  total = cent(total); prestado = cent(prestado); pago = pago.map(cent);
+  total = cent(total); prestado = cent(prestado); regalado = cent(regalado); pago = pago.map(cent);
   Object.keys(con).forEach(function (k) { con[k] = cent(con[k]); });
   ingresos.forEach(function (x) { suma += x; });
   var pct = ingresos.map(function (x) { return suma > 0 ? x / suma : 0; });
-  // Lo pagado con un préstamo no se reparte ahora: se reparte cuando se devuelve
-  var corr = pct.map(function (p) { return cent(p * (total - prestado)); });
+  // Lo pagado con un préstamo no se reparte ahora: se reparte cuando se devuelve. Lo regalado no se reparte nunca
+  var corr = pct.map(function (p) { return cent(p * (total - prestado - regalado)); });
   var saldo = pago.map(function (p, i) { return cent(p - corr[i]); });
-  return { gastos: gs, pago: pago, con: con, total: total, prestado: prestado, pct: pct, corr: corr, saldo: saldo, hayIng: suma > 0 };
+  return { gastos: gs, pago: pago, con: con, total: total, prestado: prestado, regalado: regalado, pct: pct, corr: corr, saldo: saldo, hayIng: suma > 0 };
 }
 function resultado(saldo) {
   if (E.integrantes.length !== 2) return '';
@@ -900,6 +902,7 @@ function pintarAsistente(c, w) {
     E.integrantes.forEach(function (n) { t += opcion('pago', n, g.pago === n, avatar(n)); });
     // "Préstamo" se ofrece solo mientras haya plata prestada sin devolver (o si el gasto que se edita ya estaba así)
     if ((ed && w.orig.pago === PAGO_PRESTAMO) || (E.prestamos && E.prestamos.deuda > 0.005)) t += opcion('pago', PAGO_PRESTAMO, g.pago === PAGO_PRESTAMO, avatar(PAGO_PRESTAMO), 'No entra en el reparto del mes');
+    t += opcion('pago', PAGO_REGALO, g.pago === PAGO_REGALO, avatar(PAGO_REGALO), 'Nos lo regalaron: no entra en el reparto');
     t += '</div>';
   } else if (paso === 'importe') {
     t += '<h1>¿Cuánto?</h1><div class="monto"><span>$</span>' +
@@ -1016,12 +1019,14 @@ function pintarResumen() {
       if (c.pago[i] > 0) t += '<i style="flex:' + c.pago[i] + ';background:' + color(n) + '"></i>';
     });
     if (c.prestado > 0) t += '<i style="flex:' + c.prestado + ';background:' + color(PAGO_PRESTAMO) + '"></i>';
+    if (c.regalado > 0) t += '<i style="flex:' + c.regalado + ';background:' + color(PAGO_REGALO) + '"></i>';
     t += '</div>';
   }
   E.integrantes.forEach(function (n, i) {
     t += '<div class="quien"><span>' + punto(n) + 'Pagó ' + esc(n) + '</span><b>' + pesos(c.pago[i]) + '</b></div>';
   });
   if (c.prestado > 0) t += '<div class="quien"><span>' + punto(PAGO_PRESTAMO) + 'Con préstamo</span><b>' + pesos(c.prestado) + '</b></div>';
+  if (c.regalado > 0) t += '<div class="quien"><span>' + punto(PAGO_REGALO) + 'Regalado</span><b>' + pesos(c.regalado) + '</b></div>';
   t += '</section>';
 
   var ks = Object.keys(c.con).sort(function (a, b) { return c.con[b] - c.con[a]; });
@@ -1041,6 +1046,7 @@ function pintarResumen() {
     t += '<label class="campo"><span>' + punto(n) + 'Cobró ' + esc(n) + '</span><input data-num inputmode="decimal" autocomplete="off" placeholder="$" data-ing="' + esc(n) + '" value="' + miles(o[n]) + '"></label>';
   });
   if (c.prestado > 0) t += '<p class="mut chico">Lo pagado con préstamo (' + pesos(c.prestado) + ') no entra en este reparto: se reparte a medida que se devuelve.</p>';
+  if (c.regalado > 0) t += '<p class="mut chico">Lo regalado (' + pesos(c.regalado) + ') no entra en el reparto.</p>';
   t += '<div id="reparto"></div></div>';
 
   t += '<div class="card"><h2>Gastos</h2>';
@@ -1128,6 +1134,9 @@ function pintarHistorico() {
       });
       if (Number(h['Pagó ' + PAGO_PRESTAMO]) > 0) {
         t += '<div class="sub"><div class="fila"><span>Con préstamo <span class="mut">(no se repartió)</span></span><b>' + pesos(h['Pagó ' + PAGO_PRESTAMO]) + '</b></div></div>';
+      }
+      if (Number(h['Pagó ' + PAGO_REGALO]) > 0) {
+        t += '<div class="sub"><div class="fila"><span>Regalado <span class="mut">(no se repartió)</span></span><b>' + pesos(h['Pagó ' + PAGO_REGALO]) + '</b></div></div>';
       }
       var ks = Object.keys(h).filter(function (k) { return !fijos[k] && Number(h[k]) > 0; });
       if (ks.length) {
@@ -1587,6 +1596,7 @@ function exportar() {
   var con = Object.keys(c.con).sort(function (a, b) { return c.con[b] - c.con[a]; }).map(function (k) { return [k, c.con[k], c.total > 0 ? c.con[k] / c.total : 0]; });
   var per = E.integrantes.map(function (n, i) { return [n, c.pago[i], c.total > 0 ? c.pago[i] / c.total : 0]; });
   if (c.prestado > 0) per.push([PAGO_PRESTAMO, c.prestado, c.prestado / c.total]);
+  if (c.regalado > 0) per.push([PAGO_REGALO, c.regalado, c.regalado / c.total]);
   var centro = ' applyAlignment="1"><alignment horizontal="center"/></xf>';
   var estilos = XML + '<styleSheet xmlns="' + NS + 'spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/>' +
     '<numFmt numFmtId="165" formatCode="&quot;$&quot;#,##0.00"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>' +
