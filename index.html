@@ -400,6 +400,15 @@ function apiDirecta(fn, arg) {
     .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(function (res) { if (!res || !res.ok) throw new Error((res && res.error) || 'No se pudo completar.'); return res; });
 }
+// Después de guardar un gasto, el registro y el aviso al otro van en un pedido aparte: así la carga responde antes.
+// keepalive: el pedido sigue aunque se cierre la app. Si igual se pierde, la revisión de cada 10 minutos avisa de todos modos
+function avisarCarga(x) {
+  if (!x || !x.cid || !claveGuardada()) return;
+  try {
+    fetch(API_URL, { method: 'POST', redirect: 'follow', keepalive: true, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ fn: 'apiAvisar', arg: { ids: [x.cid] }, clave: claveGuardada() }) }).catch(function () {});
+  } catch (e) {}
+}
 function avisosSoporte() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
 function avisosPintar() { if (typeof vista !== 'undefined' && vista === 'historico' && typeof E !== 'undefined' && E && !E.parcial) pintar(); }
 function avisosDatos(sub) { var j = sub.toJSON(); return { endpoint: sub.endpoint, p256dh: (j.keys || {}).p256dh || '', auth: (j.keys || {}).auth || '' }; }
@@ -731,22 +740,81 @@ function llamar(nombre, arg, ok, silencioso, mal) {
   // Si la llamada ni siquiera sale (por ejemplo, la app quedó abierta de una versión vieja), que no quede esperando
   try { if (arg === undefined) r[nombre](); else r[nombre](arg); } catch (e) { fallo(SIN_CONEXION); }
 }
-// Los gastos se guardan en segundo plano: se puede seguir cargando mientras tanto
+// Los gastos se guardan en segundo plano: se puede seguir cargando mientras tanto.
+// Cada gasto lleva su propio código (cid): si se corta la conexión o se cierra la app mientras guarda, se vuelve a mandar
+// solo y el servidor lo reconoce, así nunca queda cargado dos veces. Lo que falta confirmar queda anotado en el celular
+var COLA_KEY = 'gc_cola', REINTENTOS = 3;
+var SIN_RED = 'No se pudo conectar. Se vuelve a intentar sola cuando vuelvas a la app.';
+function nuevoCid() { return 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function colaGrabar() {
+  try {
+    var pend = cola.map(function (x) {
+      return { cid: x.cid, pago: x.pago, importe: x.importe, concepto: x.concepto, detalle: x.detalle, mes: x.mes, fecha: x.fecha, cuotas: x.cuotas,
+        estado: x.estado, error: x.error, red: !!x.red };
+    });
+    if (pend.length) localStorage.setItem(COLA_KEY, JSON.stringify(pend)); else localStorage.removeItem(COLA_KEY);
+  } catch (e) {}
+}
 function guardar(x) {
-  x.estado = 'guardando'; x.error = '';
+  if (!x.cid) x.cid = nuevoCid();
+  x.estado = 'guardando'; x.error = ''; x.red = false; x.intentos = 0;
   if (cola.indexOf(x) < 0) cola.push(x);
-  try { mandar(x); } catch (e) { x.estado = 'error'; x.error = SIN_CONEXION; }
+  colaGrabar();
+  mandar(x);
 }
 function mandar(x) {
-  google.script.run
-    .withSuccessHandler(function (res) {
-      if (!res || !res.ok) { x.estado = 'error'; x.error = (res && res.error) || 'No se pudo guardar.'; }
-      else { x.estado = 'ok'; cola.splice(cola.indexOf(x), 1); recibir(res); }
-      alGuardar();
-    })
-    .withFailureHandler(function (err) { x.estado = 'error'; x.error = String((err && err.message) || err); alGuardar(); })
-    .apiCargar({ pago: x.pago, importe: x.importe, concepto: x.concepto, detalle: x.detalle, mes: x.mes, fecha: x.fecha, cuotas: x.cuotas });
+  x.envio = Date.now();
+  var fallo = function (texto, red) {
+    if (x.estado === 'ok') return;
+    // Sin conexión se reintenta solo unas veces; si sigue sin salir, queda el aviso con Reintentar y se reintenta al volver a la app
+    if (red && ++x.intentos < REINTENTOS) {
+      x.estado = 'guardando';
+      setTimeout(function () { if (cola.indexOf(x) >= 0 && x.estado === 'guardando') mandar(x); }, 2500 * x.intentos);
+    } else { x.estado = 'error'; x.error = red ? SIN_RED : texto; x.red = !!red; }
+    colaGrabar(); alGuardar();
+  };
+  try {
+    google.script.run
+      .withSuccessHandler(function (res) {
+        if (x.estado === 'ok') return;
+        if (!res || !res.ok) { fallo((res && res.error) || 'No se pudo guardar.', false); return; }
+        x.estado = 'ok';
+        var i = cola.indexOf(x);
+        if (i >= 0) cola.splice(i, 1);
+        colaGrabar(); recibir(res); avisarCarga(x); alGuardar();
+      })
+      .withFailureHandler(function (err) { fallo(String((err && err.message) || err), true); })
+      .apiCargar({ cid: x.cid, pago: x.pago, importe: x.importe, concepto: x.concepto, detalle: x.detalle, mes: x.mes, fecha: x.fecha, cuotas: x.cuotas });
+  } catch (e) { fallo(SIN_CONEXION, true); }
 }
+// Al volver a la app se mandan de nuevo los gastos sin confirmar: los que fallaron por conexión y los que quedaron esperando una respuesta que no llegó
+function colaReintentar() {
+  var ahora = Date.now();
+  cola.forEach(function (x) {
+    if ((x.estado === 'error' && x.red) || (x.estado === 'guardando' && ahora - (x.envio || 0) > 30000)) {
+      x.estado = 'guardando'; x.error = ''; x.intentos = 0;
+      mandar(x);
+    }
+  });
+  colaGrabar();
+}
+// Al abrir la app: lo que quedó sin confirmar la vez anterior (por ejemplo, si se cerró mientras guardaba) se vuelve a mandar
+function colaCargar() {
+  var pend = [];
+  try { pend = JSON.parse(localStorage.getItem(COLA_KEY) || '[]') || []; } catch (e) { pend = []; }
+  pend.forEach(function (p) {
+    if (!p || !p.cid || cola.some(function (x) { return x.cid === p.cid; })) return;
+    // Lo que falló por un error del servidor (no de conexión) queda a la vista para reintentar o descartar
+    var mal = p.estado === 'error' && !p.red;
+    cola.push({ cid: p.cid, pago: p.pago, importe: p.importe, concepto: p.concepto, detalle: p.detalle, mes: p.mes, fecha: p.fecha, cuotas: p.cuotas,
+      estado: mal ? 'error' : 'guardando', error: mal ? p.error : '', red: false, intentos: 0, envio: 0 });
+  });
+  cola.forEach(function (x) { if (x.estado === 'guardando' && !x.envio) mandar(x); });
+}
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'visible' && cola.length) { colaReintentar(); alGuardar(); }
+});
+window.addEventListener('online', function () { if (cola.length) { colaReintentar(); alGuardar(); } });
 function alGuardar() {
   if (escribiendo()) pintarCola(); else pintar();
 }
@@ -1692,6 +1760,7 @@ function accion(a, v) {
   else if (a === 'reintentar') { if (cola[Number(v)]) { guardar(cola[Number(v)]); pintar(); } }
   else if (a === 'descartar') {
     var q = cola.splice(Number(v), 1)[0];
+    colaGrabar();
     if (q && q === enviado) enviado = null;
     pintar();
   }
@@ -1894,6 +1963,7 @@ document.addEventListener('keydown', function (ev) {
   if (ev.key === 'Enter' && (ev.target.id === 'in-importe' || ev.target.id === 'in-detalle')) { ev.preventDefault(); siguiente(); }
 });
 
+colaCargar();
 pintar();
 llamar('apiEstado', undefined, function () { if (!escribiendo()) pintar(); }, true, function (m) { falla = m; pintar(); });
 </script>
