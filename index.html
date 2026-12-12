@@ -229,6 +229,10 @@ p.espera { padding: 48px 0; }
 .modal { position: fixed; inset: 0; background: rgba(10, 12, 20, 0.45); display: flex; align-items: flex-end; justify-content: center; z-index: 25; }
 .modal .caja { background: var(--card); width: 100%; max-width: 480px; border-radius: 26px 26px 0 0; padding: 22px 16px calc(20px + env(safe-area-inset-bottom)); animation: entra 0.18s ease-out; }
 .modal h3 { margin: 0 0 6px; font: 600 24px/1.15 var(--serif); letter-spacing: -0.01em; }
+.modal .caja.nov { max-height: 88vh; max-height: 88dvh; overflow-y: auto; }
+.modal .caja.nov h3 { margin-bottom: 14px; }
+.modal .caja.nov p.txt { margin: 0 0 12px; line-height: 1.45; }
+.modal .caja.nov .btn { margin-top: 8px; }
 .paso.medio { display: flex; flex-direction: column; justify-content: center; min-height: calc(100vh - 205px); min-height: calc(100dvh - 205px); padding-bottom: 5vh; }
 .paso.medio.tecla { justify-content: flex-start; padding-top: 7vh; padding-bottom: 0; }
 .paso.medio h1 { text-align: center; margin-top: 0; }
@@ -354,6 +358,29 @@ function claveGuardada() { try { return localStorage.getItem(CLAVE_KEY) || ''; }
     try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
   }
 })();
+// ---------- Novedades: avisos que se muestran una sola vez (se cargan en la pestaña "Novedades" de la planilla) ----------
+var NOV_KEY = 'gc_novedades';
+function novedadesVistas() { try { return JSON.parse(localStorage.getItem(NOV_KEY) || '[]') || []; } catch (e) { return []; } }
+function novedadesMostrar(lista) {
+  // No interrumpe si se está escribiendo un gasto: se muestra la próxima vez que se actualicen los datos
+  if (document.getElementById('novedad') || document.getElementById('pide-clave') || escribiendo()) return;
+  var vistas = novedadesVistas();
+  var n = (lista || []).filter(function (x) { return x && x.id && vistas.indexOf(x.id) < 0; })[0];
+  if (!n) return;
+  var d = document.createElement('div');
+  d.id = 'novedad';
+  d.className = 'modal';
+  var parrafos = String(n.texto || '').split(/\n\s*\n/).map(function (p) { return '<p class="txt">' + esc(p.trim()).replace(/\n/g, '<br>') + '</p>'; }).join('');
+  d.innerHTML = '<div class="caja nov"><p class="mut chico">Novedad</p><h3>' + esc(n.titulo || 'Novedad') + '</h3>' + parrafos +
+    '<button class="btn prim" id="b-novedad">Entendido</button></div>';
+  document.body.appendChild(d);
+  document.getElementById('b-novedad').onclick = function () {
+    vistas.push(n.id);
+    try { localStorage.setItem(NOV_KEY, JSON.stringify(vistas.slice(-50))); } catch (e) {}
+    if (d.parentNode) d.parentNode.removeChild(d);
+    novedadesMostrar(lista);
+  };
+}
 function pedirClave(motivo) {
   if (document.getElementById('pide-clave')) return;
   var d = document.createElement('div');
@@ -718,6 +745,7 @@ function aviso(texto) {
 function recibir(res) {
   E = res; falla = '';
   registroCuenta(res && res.registro ? res.registro.noVistos : null);
+  if (res && res.novedades) novedadesMostrar(res.novedades);
   try {
     localStorage.setItem('gc_base', JSON.stringify({ actual: res.actual, siguiente: res.siguiente, abiertos: res.abiertos,
       integrantes: res.integrantes, conceptos: res.conceptos, pre: hayPrestamos() }));
