@@ -610,12 +610,12 @@ var mesSel = null, perSel = 'mes', abiertoHist = null, alConfirmar = null, reloj
 var cola = [], falla = '';
 var ing = {};
 try { ing = JSON.parse(localStorage.getItem('gc_ing') || '{}') || {}; } catch (e) { ing = {}; }
-// Lo último que se supo de integrantes, conceptos y meses: con eso la carga abre sin esperar a la planilla
+// Lo último que se supo de integrantes, conceptos, meses y deuda del préstamo: con eso la carga abre sin esperar a la planilla
 try {
   var base = JSON.parse(localStorage.getItem('gc_base') || 'null');
   if (base && base.integrantes && base.conceptos && base.abiertos) {
     E = { ok: true, parcial: true, actual: base.actual, siguiente: base.siguiente, abiertos: base.abiertos,
-      integrantes: base.integrantes, conceptos: base.conceptos, gastos: [], historico: [], prestamos: { hay: !!base.pre } };
+      integrantes: base.integrantes, conceptos: base.conceptos, gastos: [], historico: [], prestamos: { hay: !!base.pre, deuda: Number(base.deuda) || 0 } };
   }
 } catch (e) {}
 
@@ -748,7 +748,7 @@ function recibir(res) {
   if (res && res.novedades) novedadesMostrar(res.novedades);
   try {
     localStorage.setItem('gc_base', JSON.stringify({ actual: res.actual, siguiente: res.siguiente, abiertos: res.abiertos,
-      integrantes: res.integrantes, conceptos: res.conceptos, pre: hayPrestamos() }));
+      integrantes: res.integrantes, conceptos: res.conceptos, pre: hayPrestamos(), deuda: (res.prestamos && Number(res.prestamos.deuda)) || 0 }));
   } catch (e) {}
 }
 function llamar(nombre, arg, ok, silencioso, mal) {
