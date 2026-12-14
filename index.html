@@ -399,7 +399,7 @@ function pedirClave(motivo) {
 }
 var google = { script: { run: (function armar(ok, mal) {
   var o = { withSuccessHandler: function (h) { return armar(h, mal); }, withFailureHandler: function (h) { return armar(ok, h); } };
-  ['apiEstado', 'apiCargar', 'apiEditar', 'apiAnular', 'apiCerrar', 'apiPagarPrestamo', 'apiNuevoPrestamo', 'apiEditarPrestamo'].forEach(function (fn) {
+  ['apiEstado', 'apiCargar', 'apiEditar', 'apiAnular', 'apiCerrar', 'apiPagarPrestamo', 'apiNuevoPrestamo', 'apiEditarPrestamo', 'apiTransferir', 'apiAnularTransferencia'].forEach(function (fn) {
     o[fn] = function (arg) {
       var clave = claveGuardada();
       if (!clave) { pedirClave(); if (mal) mal(new Error('Falta la clave de la app.')); return; }
@@ -601,7 +601,7 @@ var CUOTAS = [1, 2, 3, 6, 9, 12, 18, 24];
 // Préstamos (igual que en el servidor): lo pagado por "Préstamo" no entra en el reparto del mes; los pagos del préstamo van con el concepto "Préstamos"
 var PAGO_PRESTAMO = 'Préstamo', CONCEPTO_PRESTAMO = 'Préstamos', PAGO_REGALO = 'Regalo';
 // wp: el pago de préstamo que se está por cargar
-var wp = pagoNuevo();
+var wp = pagoNuevo(), wt = transfNueva();
 // wl: el préstamo nuevo que se está por anotar. tcDia: dólar BNA ya consultado, por día
 var wl = prestamoNuevo(), tcDia = {};
 // wn: el gasto nuevo que se está cargando. we: el gasto que se está editando (si hay)
@@ -656,6 +656,7 @@ var ICONOS = [
 
 function nuevo() { return { pago: '', importe: '', concepto: '', detalle: '', mes: '', fecha: '', cuotas: 1 }; }
 function pagoNuevo() { return { pago: '', dolares: '', tc: '', tcMano: false, estado: '', fecha: '', mes: '' }; }
+function transfNueva() { return { abierto: false, de: '', importe: '', fecha: '', detalle: '', cid: '' }; }
 function prestamoNuevo() { return { abierto: false, quien: '', moneda: 'Dólares', monto: '', tc: '', tcMano: false, fecha: '', estado: '', fila: 0, antes: 0 }; }
 function hayPrestamos() { return !!(E && E.prestamos && E.prestamos.hay); }
 function asistente() { return { g: nuevo(), paso: 'pago', volver: false, id: '', orig: null }; }
@@ -885,6 +886,22 @@ function resultado(saldo) {
   if (s > 0) return E.integrantes[1] + ' le transfiere a ' + E.integrantes[0] + ' ' + pesos(s);
   if (s < 0) return E.integrantes[0] + ' le transfiere a ' + E.integrantes[1] + ' ' + pesos(-s);
   return 'Están a mano';
+}
+// Positivo: el segundo integrante le debe al primero (como el saldo del reparto)
+function textoPendiente(s) {
+  if (E.integrantes.length !== 2) return '';
+  s = cent(s);
+  if (s > 0) return E.integrantes[1] + ' le debe a ' + E.integrantes[0] + ' ' + pesos(s);
+  if (s < 0) return E.integrantes[0] + ' le debe a ' + E.integrantes[1] + ' ' + pesos(-s);
+  return 'Nada pendiente';
+}
+// Cuenta de cada cierre entre los dos (la arma el servidor): lo del mes, lo que venía de antes, lo transferido y lo pendiente
+function cuentaUltima() { var cs = (E && E.cuentas) || []; return cs.length ? cs[cs.length - 1] : null; }
+function cuentaDe(mes) { return ((E && E.cuentas) || []).filter(function (x) { return x.mes === mes; })[0] || null; }
+function cierreSiguiente(mes) {
+  var cs = (E && E.cuentas) || [];
+  for (var i = 0; i < cs.length - 1; i++) if (cs[i].mes === mes) return cs[i + 1].mes;
+  return E.abiertos[0] || '';
 }
 function ingresosDe(mes) {
   var o = ing[mes] || {};
@@ -1167,6 +1184,52 @@ function pintarResumen() {
   pintarReparto();
 }
 
+// Transferencias de un cierre y lo que quedó pendiente. En el último cierre se pueden anotar y borrar;
+// lo que no se transfiere pasa al próximo cierre
+function bloqueCuenta(cu, esUlt) {
+  var t = '<div class="sub"><h2>Transferencias</h2>';
+  if (cu.deMes && cent(cu.anterior)) {
+    t += '<p class="mut chico">Del mes: ' + esc(textoPendiente(cu.delMes)) + '.<br>Pendiente de ' + esc(cu.deMes) + ': ' + esc(textoPendiente(cu.anterior)) + '.</p>';
+  }
+  var ts = (E.transferencias || []).filter(function (x) { return x.cierre === cu.mes && !x.anulada; })
+    .sort(function (a, b) { return a.fecha === b.fecha ? a.ts - b.ts : (a.fecha < b.fecha ? -1 : 1); });
+  ts.forEach(function (x) {
+    t += '<div class="gasto"><div class="cuerpo"><b>' + esc(x.de) + ' → ' + esc(x.a) + '</b>' + (x.detalle ? ' <span class="mut">' + esc(x.detalle) + '</span>' : '') +
+      '<div class="meta">' + punto(x.de) + dia(x.fecha) + (x.anoto && x.anoto !== x.de ? ' · anotó ' + esc(x.anoto) : '') + '</div></div>' +
+      '<div class="der"><b>' + pesos(x.importe) + '</b>' + (esUlt ? '<br><button class="enlace" data-a="tr-anular" data-v="' + esc(x.id) + '">Borrar</button>' : '') + '</div></div>';
+  });
+  if (!ts.length) t += '<p class="mut chico">Todavía no se anotó ninguna transferencia.</p>';
+  var p = cent(cu.pendiente);
+  t += '<div class="resultado">' + (p ? 'Queda pendiente: ' + esc(textoPendiente(p)) : 'Están a mano') + '</div>';
+  if (p) t += '<p class="mut chico">' + (esUlt ? 'Lo que no se transfiera se suma al cierre de ' + esc(E.abiertos[0] || 'el mes que viene') + '.' : 'Pasó al cierre de ' + esc(cierreSiguiente(cu.mes)) + '.') + '</p>';
+  if (esUlt && !wt.abierto) t += '<button class="btn" data-a="tr-abrir">Anotar transferencia</button>';
+  if (esUlt && wt.abierto) {
+    t += '<div class="campo"><span>Quién transfirió</span><div class="chips">';
+    E.integrantes.forEach(function (n) { t += '<button type="button" class="chip" data-a="tr-de" data-v="' + esc(n) + '">' + esc(n) + '</button>'; });
+    t += '</div></div>' +
+      '<label class="campo"><span>Monto</span><input id="tr-monto" data-num inputmode="decimal" autocomplete="off" placeholder="$" value="' + miles(wt.importe) + '"></label>' +
+      '<label class="campo"><span>Día</span><input type="date" id="tr-fecha" max="' + hoy() + '" value="' + esc(wt.fecha || hoy()) + '"></label>' +
+      '<label class="campo"><span>Detalle</span><input id="tr-detalle" maxlength="120" autocomplete="off" placeholder="Opcional" value="' + esc(wt.detalle) + '"></label>' +
+      '<p class="mut chico" id="tr-eco"></p>' +
+      '<div class="pie"><button class="btn atras" data-a="tr-cerrar">Cancelar</button><button class="btn prim" data-a="tr-guardar">Anotar</button></div>';
+  }
+  return t + '</div>';
+}
+function ecoTransf() {
+  var eco = $('tr-eco');
+  if (!eco) return;
+  var cs = document.querySelectorAll('[data-a="tr-de"]');
+  for (var i = 0; i < cs.length; i++) {
+    var on = cs[i].getAttribute('data-v') === wt.de;
+    cs[i].className = 'chip' + (on ? ' sel' : '');
+    cs[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+  var ult = cuentaUltima(), m = Number(wt.importe) || 0, I = E.integrantes;
+  if (!ult || I.indexOf(wt.de) < 0 || !(m > 0)) { eco.textContent = ''; return; }
+  var queda = cent(ult.pendiente - (wt.de === I[1] ? m : -m));
+  eco.textContent = wt.de + ' le transfirió a ' + I[1 - I.indexOf(wt.de)] + '. Después de esto: ' + (queda ? textoPendiente(queda) : 'quedan a mano') + '.';
+}
+
 function listaGastos(gs, conEditar) {
   var t = '';
   gs.slice().sort(function (a, b) { return a.fecha === b.fecha ? b.ts - a.ts : (a.fecha < b.fecha ? 1 : -1); }).forEach(function (x) {
@@ -1185,11 +1248,20 @@ function pintarReparto() {
   if (!el) return;
   var c = calc(mesSel, ingresosDe(mesSel)), t = '';
   var pendiente = E.abiertos[0] !== E.actual ? E.abiertos[0] : null;
+  // Lo que quedó sin transferir del último cierre se suma al próximo mes que se cierra
+  var ult = mesSel === E.abiertos[0] ? cuentaUltima() : null, arr = ult ? cent(ult.pendiente) : 0;
   if (c.hayIng) {
     E.integrantes.forEach(function (n, i) {
       t += '<div class="fila"><span>Le toca a ' + esc(n) + ' <span class="mut">' + (c.pct[i] * 100).toFixed(2).replace('.', ',') + '%</span></span><b>' + pesos(c.corr[i]) + '</b></div>';
     });
-    t += '<div class="resultado">' + esc(resultado(c.saldo)) + '</div>';
+    if (arr) {
+      t += '<p class="mut chico">Este mes: ' + esc(resultado(c.saldo)) + '.<br>Pendiente de ' + esc(ult.mes) + ': ' + esc(textoPendiente(arr)) + '.</p>' +
+        '<div class="resultado">' + esc(resultado([c.saldo[0] + arr])) + '</div>';
+    } else {
+      t += '<div class="resultado">' + esc(resultado(c.saldo)) + '</div>';
+    }
+  } else if (arr) {
+    t += '<p class="mut chico">Pendiente de ' + esc(ult.mes) + ': ' + esc(textoPendiente(arr)) + '. Se suma al cierre de ' + esc(mesSel) + '.</p>';
   }
   if (mesSel === pendiente) {
     t += '<button class="btn prim" data-a="cerrar"' + (c.hayIng && ingresosCompletos(mesSel) ? '' : ' disabled') + '>Cerrar ' + esc(mesSel) + '</button>';
@@ -1206,11 +1278,14 @@ function pintarHistorico() {
   if (!E.historico.length) {
     t += '<div class="card"><p class="mut">Todavía no hay meses cerrados. El primero va a ser ' + esc(E.abiertos[0]) + '.</p></div>';
   }
+  var ultCu = cuentaUltima();
   E.historico.slice().reverse().forEach(function (h) {
-    var mes = h['Mes'];
+    var mes = h['Mes'], cu = cuentaDe(mes), esUlt = !!(cu && ultCu && cu.mes === ultCu.mes);
     t += '<div class="card"><button class="cab" data-a="hist" data-v="' + esc(mes) + '"><span><b>' + esc(mes) + '</b><br>' +
       '<span class="mut chico">' + esc(h['Resultado'] || '') + '</span></span><span class="der"><b>' + pesos(h['Total gastos']) + '</b><br>' +
       '<span class="lapiz">' + (abiertoHist === mes ? 'Ocultar' : 'Ver') + '</span></span></button>';
+    // El último cierre muestra siempre lo transferido y lo que falta, con el botón para anotar una transferencia
+    if (esUlt) t += bloqueCuenta(cu, true);
     if (abiertoHist === mes) {
       var fijos = { 'Mes': 1, 'Cerrado el': 1, 'Total gastos': 1, 'Resultado': 1 }, nombres = [];
       Object.keys(h).forEach(function (k) {
@@ -1242,6 +1317,7 @@ function pintarHistorico() {
         });
         t += '</div>';
       }
+      if (cu && cu.cuenta && !esUlt) t += bloqueCuenta(cu, false);
       var gs = E.gastos.filter(function (x) { return x.mes === mes && !x.anulado; });
       if (gs.length) t += '<div class="sub"><h2>Gastos</h2>' + listaGastos(gs, false) + '</div>';
       if (h['Cerrado el']) t += '<p class="mut chico">Cerrado el ' + fecha(h['Cerrado el']) + '</p>';
@@ -1256,6 +1332,7 @@ function pintarHistorico() {
   });
   t += '</div></div>' + tarjetaAvisos();
   $('v-historico').innerHTML = t;
+  ecoTransf();
 }
 
 // ---------- Préstamos ----------
@@ -1868,6 +1945,31 @@ function accion(a, v) {
       llamar('apiAnular', v, function () { aviso('Pago anulado.'); pintar(); });
     }, true);
   }
+  else if (a === 'tr-abrir') {
+    var uc = cuentaUltima(), pq = uc ? cent(uc.pendiente) : 0;
+    // Viene completo con lo que falta: quién debe y cuánto (se puede cambiar)
+    wt = { abierto: true, de: pq > 0 ? E.integrantes[1] : pq < 0 ? E.integrantes[0] : '', importe: canon(Math.abs(pq)), fecha: hoy(), detalle: '', cid: 't' + nuevoCid().slice(1) };
+    pintar();
+  }
+  else if (a === 'tr-cerrar') { wt = transfNueva(); pintar(); }
+  else if (a === 'tr-de') { wt.de = v; ecoTransf(); }
+  else if (a === 'tr-guardar') {
+    var ut = cuentaUltima(), mt = Number(wt.importe) || 0, ft = wt.fecha || hoy();
+    if (!ut) return;
+    if (E.integrantes.indexOf(wt.de) < 0) { aviso('Elegí quién transfirió.'); return; }
+    if (!(mt > 0)) { aviso('Poné el monto.'); return; }
+    var argT = { cid: wt.cid, de: wt.de, importe: mt, fecha: ft, detalle: wt.detalle.trim() };
+    confirmar('¿Anotar esta transferencia?', wt.de + ' le transfirió ' + pesos(mt) + ' a ' + E.integrantes[1 - E.integrantes.indexOf(wt.de)] + ' el ' + dia(ft) + '. Cuenta para el cierre de ' + ut.mes + '.', 'Anotar', function () {
+      llamar('apiTransferir', argT, function () { avisarCarga({ cid: argT.cid }); wt = transfNueva(); aviso('Transferencia anotada.'); pintar(); });
+    });
+  }
+  else if (a === 'tr-anular') {
+    var tr = (E.transferencias || []).filter(function (z) { return z.id === v; })[0];
+    if (!tr) return;
+    confirmar('¿Borrar esta transferencia?', tr.de + ' le transfirió ' + pesos(tr.importe) + ' a ' + tr.a + ' el ' + dia(tr.fecha) + '. Deja de contar para el cierre de ' + tr.cierre + '.', 'Borrar', function () {
+      llamar('apiAnularTransferencia', { id: v }, function () { aviso('Transferencia borrada.'); pintar(); });
+    }, true);
+  }
   else if (a === 'periodo') { perSel = v; pintar(); }
   else if (a === 'exportar') exportar();
   else if (a === 'hist') { abiertoHist = abiertoHist === v ? null : v; pintar(); }
@@ -1891,7 +1993,8 @@ function accion(a, v) {
   else if (a === 'cerrar') {
     var mes = mesSel, c = calc(mes, ingresosDe(mes)), o = {};
     E.integrantes.forEach(function (n, i) { o[n] = ingresosDe(mes)[i]; });
-    confirmar('¿Cerrar ' + mes + '?', resultado(c.saldo) + '. Queda grabado en el histórico y no se puede deshacer.', 'Cerrar mes', function () {
+    var ultC = mes === E.abiertos[0] ? cuentaUltima() : null, arrC = ultC ? cent(ultC.pendiente) : 0;
+    confirmar('¿Cerrar ' + mes + '?', resultado([c.saldo[0] + arrC]) + (arrC ? ' (con lo pendiente de ' + ultC.mes + ')' : '') + '. Queda grabado en el histórico y no se puede deshacer.', 'Cerrar mes', function () {
       llamar('apiCerrar', { mes: mes, ingresos: o }, function () {
         delete ing[mes]; guardarIng();
         vista = 'historico'; abiertoHist = mes;
@@ -1911,7 +2014,7 @@ document.addEventListener('click', function (ev) {
 });
 // Tocar una cantidad de cuotas no le saca el foco (ni el teclado) al importe
 document.addEventListener('mousedown', function (ev) {
-  if (ev.target.closest && ev.target.closest('[data-a="cuo"], [data-a="pre-quien"], [data-a="pn-mon"]')) ev.preventDefault();
+  if (ev.target.closest && ev.target.closest('[data-a="cuo"], [data-a="pre-quien"], [data-a="pn-mon"], [data-a="tr-de"]')) ev.preventDefault();
 });
 // Dice si el texto nuevo sale del anterior con una tecla: un carácter más, o un tramo borrado
 function tecleo(a, b) {
@@ -1927,6 +2030,7 @@ function anotar(el, c) {
   else if (el.id === 'pre-usd') { wp.dolares = c; ecoPago(); }
   else if (el.id === 'pre-tc') { wp.tc = c; wp.tcMano = c !== ''; wp.estado = ''; ecoPago(); }
   else if (el.id === 'pn-monto') { wl.monto = c; ecoNuevo(); }
+  else if (el.id === 'tr-monto') { wt.importe = c; ecoTransf(); }
   else if (el.id === 'pn-tc') { wl.tc = c; wl.tcMano = c !== ''; if (!c) wl.estado = ''; ecoNuevo(); }
   else if (quien) {
     ing[mesSel] = ing[mesSel] || {};
@@ -1948,6 +2052,8 @@ document.addEventListener('input', function (ev) {
   } else if (el.id === 'in-detalle') {
     W().g.detalle = el.value;
     $('b-sig').textContent = textoSig(W());
+  } else if (el.id === 'tr-detalle') {
+    wt.detalle = el.value;
   } else if (el.id === 'pn-quien') {
     wl.quien = el.value;
   }
@@ -1970,6 +2076,7 @@ document.addEventListener('change', function (ev) {
   // Pago de préstamo: al cambiar el día, el mes lo acompaña; el mes también se puede elegir a mano
   if (el.id === 'pre-fecha') { if (el.value.length === 10) { wp.fecha = el.value; wp.mes = ''; } else el.value = wp.fecha || hoy(); ecoPago(); buscarTCPago(); return; }
   if (el.id === 'pre-mes') { wp.mes = el.value; ecoPago(); return; }
+  if (el.id === 'tr-fecha') { if (el.value.length === 10 && el.value <= hoy()) wt.fecha = el.value; else el.value = wt.fecha || hoy(); return; }
   // Préstamo nuevo: al cambiar el día se busca el dólar BNA de ese día
   if (el.id === 'pn-fecha') { if (el.value.length === 10 && el.value <= hoy()) wl.fecha = el.value; else el.value = wl.fecha || hoy(); ecoNuevo(); buscarTC(); return; }
   if (el.id !== 'in-fecha') return;
