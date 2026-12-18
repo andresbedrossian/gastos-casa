@@ -575,7 +575,8 @@ function registroRevisar() {
   if (!claveGuardada()) return;
   apiDirecta('apiRegistro', { cuenta: true }).then(function (res) { if (!RG.abierto) registroCuenta(res.noVistos); }).catch(function () {});
 }
-document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') registroRevisar(); });
+// Al volver a la app el número llega junto con los datos (refrescarEstado); si no se pudo pedir el estado, se pide solo el número
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && typeof refrescarEstado !== 'function') registroRevisar(); });
 // Tocar fuera de la lista la cierra
 document.addEventListener('click', function (ev) { if (ev.target && ev.target.id === 'registro') registroCerrar(); });
 // Mensajes del service worker: llegó un aviso (trae el número) o se tocó una notificación
@@ -583,6 +584,7 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', function (ev) {
     var d = ev.data || {};
     if (d.registro !== undefined && !RG.abierto) registroCuenta(d.registro);
+    if ((d.registro !== undefined || d.abrir) && document.visibilityState === 'visible' && typeof refrescarEstado === 'function') refrescarEstado();
     if (d.abrir === 'registro') registroAbrir();
   });
 }
@@ -608,6 +610,8 @@ var wl = prestamoNuevo(), tcDia = {};
 var wn = asistente(), we = null, enviado = null;
 var mesSel = null, perSel = 'mes', abiertoHist = null, alConfirmar = null, relojAviso = null;
 var cola = [], falla = '';
+// Cada vez que llegan datos del servidor sube estadoN: una actualización que tardó no pisa datos más nuevos
+var estadoN = 0, refresco = { en: 0, va: false };
 var ing = {};
 try { ing = JSON.parse(localStorage.getItem('gc_ing') || '{}') || {}; } catch (e) { ing = {}; }
 // Lo último que se supo de integrantes, conceptos, meses y deuda del préstamo: con eso la carga abre sin esperar a la planilla
@@ -744,7 +748,7 @@ function aviso(texto) {
   relojAviso = setTimeout(function () { a.hidden = true; }, 4000);
 }
 function recibir(res) {
-  E = res; falla = '';
+  E = res; falla = ''; estadoN++;
   registroCuenta(res && res.registro ? res.registro.noVistos : null);
   if (res && res.novedades) novedadesMostrar(res.novedades);
   try {
@@ -840,9 +844,34 @@ function colaCargar() {
   });
   cola.forEach(function (x) { if (x.estado === 'guardando' && !x.envio) mandar(x); });
 }
+// Al volver a la app: se reintenta lo que quedó sin guardar y se traen los datos nuevos (lo que cargó o cambió el otro)
 document.addEventListener('visibilitychange', function () {
-  if (document.visibilityState === 'visible' && cola.length) { colaReintentar(); alGuardar(); }
+  if (document.visibilityState !== 'visible') return;
+  if (cola.length) { colaReintentar(); alGuardar(); }
+  refrescarEstado();
 });
+window.addEventListener('pageshow', function (ev) { if (ev.persisted) refrescarEstado(); });
+// Trae el estado de la planilla en silencio y vuelve a dibujar (si no se está escribiendo).
+// No repite si ya hay una en camino o si se actualizó hace menos de 4 segundos. Si mientras tanto llegaron
+// datos más nuevos (por ejemplo, la respuesta de un gasto que se guardó), la respuesta vieja se descarta
+function refrescarEstado() {
+  if (!E || refresco.va || Date.now() - refresco.en < 4000) return;
+  if (typeof claveGuardada === 'function' && !claveGuardada()) return;
+  var n = estadoN;
+  refresco.va = true; refresco.en = Date.now();
+  var fin = function () { refresco.va = false; };
+  try {
+    google.script.run
+      .withSuccessHandler(function (res) {
+        fin();
+        if (!res || !res.ok || estadoN !== n) return;
+        recibir(res);
+        if (escribiendo()) pintarCola(); else pintar();
+      })
+      .withFailureHandler(fin)
+      .apiEstado();
+  } catch (e) { fin(); }
+}
 window.addEventListener('online', function () { if (cola.length) { colaReintentar(); alGuardar(); } });
 function alGuardar() {
   if (escribiendo()) pintarCola(); else pintar();
