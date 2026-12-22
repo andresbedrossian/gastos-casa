@@ -1,9 +1,29 @@
 // Gastos casa: recibe la señal de un aviso, le pide a la planilla qué pasó y lo muestra
 var API_URL = "https://script.google.com/macros/s/AKfycbwFQh2FYO09dr2Q9czZGbdG7g3vJfK6_7Ls3Afal8QUuYoZRfqIPQ6xFwbCjaPA7SjJbA/exec";
+// Con cada aviso también se piden los datos y se guardan: al abrir la app ya está al día (la app los lee de esta caché)
+var DATOS_CACHE = 'gc-datos';
+function claveCorta(c) { var h = 0; for (var i = 0; i < c.length; i++) h = (h * 31 + c.charCodeAt(i)) | 0; return c ? String(h) : ''; }
+function actualizarDatos() {
+  return caches.open(DATOS_CACHE).then(function (cache) {
+    return cache.match('./__clave').then(function (r) { return r ? r.text() : ''; }).then(function (clave) {
+      if (!clave) return;
+      return fetch(API_URL, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ fn: 'apiEstado', arg: null, clave: clave }) })
+        .then(function (r) { return r.json(); }).then(function (res) {
+          if (!res || !res.ok || !res.gastos) return;
+          delete res.novedades;
+          var x = { t: Date.now(), k: claveCorta(clave), f: 'sw', e: res };
+          return cache.put('./__estado', new Response(JSON.stringify(x), { headers: { 'Content-Type': 'application/json' } })).then(function () {
+            return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (cs) { cs.forEach(function (c) { c.postMessage({ estado: x.t }); }); });
+          });
+        });
+    });
+  }).catch(function () {});
+}
 self.addEventListener('install', function () { self.skipWaiting(); });
 self.addEventListener('activate', function (ev) { ev.waitUntil(self.clients.claim()); });
 self.addEventListener('push', function (ev) {
-  ev.waitUntil(self.registration.pushManager.getSubscription().then(function (sub) {
+  ev.waitUntil(Promise.all([actualizarDatos(), self.registration.pushManager.getSubscription().then(function (sub) {
     if (!sub) return [];
     return fetch(API_URL, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ fn: 'apiAvisosPendientes', arg: { endpoint: sub.endpoint } }) })
@@ -21,7 +41,7 @@ self.addEventListener('push', function (ev) {
     return Promise.all(lista.map(function (a) {
       return self.registration.showNotification(String(a.titulo || 'Gastos casa'), { body: String(a.texto || ''), icon: 'icono-192.png', badge: 'icono-192.png' });
     }));
-  }));
+  })]));
 });
 self.addEventListener('notificationclick', function (ev) {
   ev.notification.close();
