@@ -220,6 +220,9 @@ p.espera { padding: 48px 0; }
 .nav svg { display: block; width: 23px; height: 23px; margin: 0 auto 2px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 
 .velo { position: fixed; inset: 0; background: rgba(10, 12, 20, 0.3); display: flex; align-items: center; justify-content: center; z-index: 20; }
+.sync { position: fixed; top: env(safe-area-inset-top, 0px); left: 0; right: 0; height: 3px; z-index: 30; overflow: hidden; pointer-events: none; }
+.sync::before { content: ''; position: absolute; top: 0; bottom: 0; left: -40%; width: 40%; border-radius: 3px; background: var(--acc); animation: sync 1.1s ease-in-out infinite; }
+@keyframes sync { from { left: -40%; } to { left: 100%; } }
 .rueda { width: 44px; height: 44px; border-radius: 50%; border: 4px solid rgba(255, 255, 255, 0.5); border-top-color: var(--lum); animation: gira 0.8s linear infinite; }
 @keyframes gira { to { transform: rotate(360deg); } }
 .aviso {
@@ -326,6 +329,7 @@ select.chip { -webkit-appearance: none; appearance: none; font: inherit; font-si
 </div></nav>
 
 <div id="velo" class="velo" hidden><div class="rueda"></div></div>
+<div id="sync" class="sync" hidden></div>
 <div id="aviso" class="aviso" hidden></div>
 <div id="tip" class="tip" hidden></div>
 <div id="registro" class="modal" hidden>
@@ -574,6 +578,7 @@ function registroAbrir() {
   RG.epoca++;
   registroCuenta(0);
   avisosLimpiar();
+  try { localStorage.setItem('gc_reg_abierto', String(Date.now())); } catch (e) {}
   apiDirecta('apiRegistro', {}).then(function (res) {
     RG.items = res.items || []; RG.visto = Number(res.visto) || 0; RG.yo = res.yo || '';
     registroPintar();
@@ -611,6 +616,9 @@ if ('serviceWorker' in navigator) {
     if (d.registro !== undefined) { if (RG.abierto) registroAbrir(); else registroCuenta(d.registro); }
     if ((d.registro !== undefined || d.abrir) && document.visibilityState === 'visible' && typeof refrescarEstado === 'function') refrescarEstado();
     if (d.abrir === 'registro') registroAbrir();
+    if (d.estado && typeof guardadoDelAviso === 'function') guardadoDelAviso().then(function (x) {
+      if (usarGuardado(x) && document.visibilityState === 'visible' && !escribiendo()) pintar();
+    });
   });
 }
 // Abierta desde una notificación: muestra la lista
@@ -647,6 +655,51 @@ try {
       integrantes: base.integrantes, conceptos: base.conceptos, gastos: [], historico: [], prestamos: { hay: !!base.pre, deuda: Number(base.deuda) || 0 } };
   }
 } catch (e) {}
+// Todos los datos de la última vez (gastos, histórico, préstamos): la app abre con eso al instante y se actualiza sola.
+// Los guarda la app cada vez que recibe datos y también el service worker cuando llega un aviso (sw.js, caché gc-datos)
+var GUARDADO_KEY = 'gc_estado', DATOS_CACHE = 'gc-datos', relojSync = null;
+function claveCorta(c) {
+  c = c === undefined ? claveGuardada() : c;
+  var h = 0;
+  for (var i = 0; i < c.length; i++) h = (h * 31 + c.charCodeAt(i)) | 0;
+  return c ? String(h) : '';
+}
+function guardadoValido(x) { return x && x.t && x.e && x.e.integrantes && x.e.gastos && x.k === claveCorta() ? x : null; }
+function guardadoLocal() { try { return guardadoValido(JSON.parse(localStorage.getItem(GUARDADO_KEY) || 'null')); } catch (e) { return null; } }
+function guardadoDelAviso() {
+  try {
+    if (!window.caches) return Promise.resolve(null);
+    return caches.open(DATOS_CACHE).then(function (c) { return c.match('./__estado'); })
+      .then(function (r) { return r ? r.json() : null; }).then(guardadoValido).catch(function () { return null; });
+  } catch (e) { return Promise.resolve(null); }
+}
+// Pone lo guardado si es más nuevo que lo que hay en pantalla. No cuenta como respuesta del servidor (no toca estadoN)
+function usarGuardado(x) {
+  if (!x || (E && !E.parcial && (E._t || 0) >= x.t)) return false;
+  E = x.e; E._t = x.t; E._cache = true;
+  // El número de la campanita guardado vale si es de después de la última vez que se abrió la lista
+  var abierta = 0;
+  try { abierta = Number(localStorage.getItem('gc_reg_abierto')) || 0; } catch (e) {}
+  var n = x.f === 'sw' ? (x.e.registro && x.e.registro.noVistos) : x.n;
+  if (x.t > abierta && !RG.abierto && n !== undefined) registroCuenta(n);
+  return true;
+}
+// La clave va también a la caché que lee el service worker: con ella pide los datos cuando llega un aviso
+function claveAlAviso() {
+  try {
+    if (!window.caches) return;
+    var c = claveGuardada();
+    caches.open(DATOS_CACHE).then(function (k) { return c ? k.put('./__clave', new Response(c)) : k.delete('./__clave'); }).catch(function () {});
+  } catch (e) {}
+}
+// Barrita arriba mientras se actualizan los datos que se están mostrando de la última vez
+function sincronizando(si) {
+  var b = document.getElementById('sync');
+  if (b) b.hidden = !si;
+  clearTimeout(relojSync);
+  if (si) relojSync = setTimeout(function () { sincronizando(false); }, 20000);
+}
+usarGuardado(guardadoLocal());
 
 var TEMAS = [['bosque', 'Bosque', '#234a3d', '#6fc3a8', '#e9c46a'], ['ciruela', 'Ciruela', '#40203c', '#b79cf2', '#f2a65a']];
 var SIN_CONEXION = 'No se pudo conectar. Cerrá la app y volvé a abrirla.';
@@ -780,6 +833,11 @@ function recibir(res) {
     localStorage.setItem('gc_base', JSON.stringify({ actual: res.actual, siguiente: res.siguiente, abiertos: res.abiertos,
       integrantes: res.integrantes, conceptos: res.conceptos, pre: hayPrestamos(), deuda: (res.prestamos && Number(res.prestamos.deuda)) || 0 }));
   } catch (e) {}
+  var g = {};
+  for (var k in res) if (k !== 'novedades' && k !== '_ep' && k !== '_t' && k !== '_cache') g[k] = res[k];
+  E._t = Date.now();
+  try { localStorage.setItem(GUARDADO_KEY, JSON.stringify({ t: E._t, k: claveCorta(), f: 'app', n: RG.n, e: g })); } catch (e) {}
+  sincronizando(false);
 }
 function llamar(nombre, arg, ok, silencioso, mal) {
   if (!silencioso) cargando(true);
@@ -876,6 +934,10 @@ document.addEventListener('visibilitychange', function () {
   refrescarEstado();
 });
 window.addEventListener('pageshow', function (ev) { if (ev.persisted) refrescarEstado(); });
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState !== 'visible') return;
+  guardadoDelAviso().then(function (x) { if (usarGuardado(x) && !escribiendo()) { pintar(); if (refresco.va) sincronizando(true); } });
+});
 // Trae el estado de la planilla en silencio y vuelve a dibujar (si no se está escribiendo).
 // No repite si ya hay una en camino o si se actualizó hace menos de 4 segundos. Si mientras tanto llegaron
 // datos más nuevos (por ejemplo, la respuesta de un gasto que se guardó), la respuesta vieja se descarta
@@ -2045,6 +2107,7 @@ function accion(a, v) {
     }, true);
   }
   else if (a === 'cerrar') {
+    if (E._cache) { aviso('Esperá un momento: se están actualizando los datos.'); return; }
     var mes = mesSel, c = calc(mes, ingresosDe(mes)), o = {};
     E.integrantes.forEach(function (n, i) { o[n] = ingresosDe(mes)[i]; });
     var ultC = mes === E.abiertos[0] ? cuentaUltima() : null, arrC = ultC ? cent(ultC.pendiente) : 0;
@@ -2154,7 +2217,14 @@ document.addEventListener('keydown', function (ev) {
 
 colaCargar();
 pintar();
-llamar('apiEstado', undefined, function () { if (!escribiendo()) pintar(); }, true, function (m) { falla = m; pintar(); });
+if (E && E._cache) sincronizando(true);
+llamar('apiEstado', undefined, function () { if (!escribiendo()) pintar(); }, true, function (m) {
+  falla = m; sincronizando(false);
+  if (E && E._cache) aviso('Sin conexión: se ve lo último guardado.'); else pintar();
+});
+claveAlAviso();
+// Si el service worker guardó datos más nuevos (llegó un aviso con la app cerrada), se muestran ya
+guardadoDelAviso().then(function (x) { if (estadoN === 0 && usarGuardado(x) && !escribiendo()) { pintar(); sincronizando(true); } });
 </script>
 </body>
 </html>
