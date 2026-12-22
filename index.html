@@ -403,10 +403,12 @@ var google = { script: { run: (function armar(ok, mal) {
     o[fn] = function (arg) {
       var clave = claveGuardada();
       if (!clave) { pedirClave(); if (mal) mal(new Error('Falta la clave de la app.')); return; }
+      var ep = typeof RG !== 'undefined' ? RG.epoca : 0;
       fetch(API_URL, { method: 'POST', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ fn: fn, arg: arg === undefined ? null : arg, clave: clave }) })
         .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
         .then(function (res) {
+          if (res && typeof res === 'object') res._ep = ep;
           if (res && res.clave) {
             try { localStorage.removeItem(CLAVE_KEY); } catch (e) {}
             pedirClave('La clave guardada no es válida. Pegala de nuevo desde la planilla (pestaña "Claves app").');
@@ -505,7 +507,24 @@ function accionAvisos(a) {
 avisosIniciar();
 
 // ---------- Registro: campanita con el número de lo que hizo el otro y no viste, y la lista de movimientos ----------
-var RG = { n: 0, abierto: false, items: null, visto: 0, yo: '', error: '' };
+var RG = { n: 0, abierto: false, items: null, visto: 0, yo: '', error: '', epoca: 0 };
+// La época sube al abrir la lista y cuando el servidor confirma que se vio. Un número pedido antes (época vieja) se descarta:
+// así, después de ver la lista, el número no vuelve a aparecer por una respuesta que venía en camino
+function registroDelServidor(n, ep) {
+  if (RG.abierto) return;
+  if (ep !== undefined && ep !== RG.epoca) return;
+  registroCuenta(n);
+}
+// Saca del centro de notificaciones del celular los avisos que ya llegaron
+function avisosLimpiar() {
+  try {
+    if (!('serviceWorker' in navigator) || !navigator.serviceWorker.getRegistration) return;
+    navigator.serviceWorker.getRegistration().then(function (reg) {
+      if (!reg || !reg.getNotifications) return;
+      return reg.getNotifications().then(function (ns) { (ns || []).forEach(function (x) { try { x.close(); } catch (e) {} }); });
+    }).catch(function () {});
+  } catch (e) {}
+}
 function registroCuenta(n) {
   if (n === null || n === undefined || isNaN(Number(n))) return;
   RG.n = Math.max(0, Number(n));
@@ -552,12 +571,15 @@ function registroAbrir() {
   document.getElementById('registro').hidden = false;
   registroPintar();
   if (!claveGuardada()) { pedirClave(); return; }
+  RG.epoca++;
+  registroCuenta(0);
+  avisosLimpiar();
   apiDirecta('apiRegistro', {}).then(function (res) {
     RG.items = res.items || []; RG.visto = Number(res.visto) || 0; RG.yo = res.yo || '';
     registroPintar();
     var hasta = RG.items.length ? RG.items[0].ts : 0;
     registroCuenta(0);
-    if (hasta) apiDirecta('apiRegistroVisto', { hasta: hasta }).then(function (v) { if (!RG.abierto) registroCuenta(v.noVistos); }).catch(function () {});
+    if (hasta) apiDirecta('apiRegistroVisto', { hasta: hasta }).then(function (v) { RG.epoca++; if (!RG.abierto) registroCuenta(v.noVistos); }).catch(function () {});
   }).catch(function (e) { RG.error = String((e && e.message) || e); registroPintar(); });
 }
 function registroCerrar() {
@@ -573,17 +595,20 @@ function accionRegistro(a) {
 // Al volver a la app, se actualiza el número
 function registroRevisar() {
   if (!claveGuardada()) return;
-  apiDirecta('apiRegistro', { cuenta: true }).then(function (res) { if (!RG.abierto) registroCuenta(res.noVistos); }).catch(function () {});
+  var ep = RG.epoca;
+  apiDirecta('apiRegistro', { cuenta: true }).then(function (res) { registroDelServidor(res.noVistos, ep); }).catch(function () {});
 }
 // Al volver a la app el número llega junto con los datos (refrescarEstado); si no se pudo pedir el estado, se pide solo el número
 document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && typeof refrescarEstado !== 'function') registroRevisar(); });
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') avisosLimpiar(); });
+avisosLimpiar();
 // Tocar fuera de la lista la cierra
 document.addEventListener('click', function (ev) { if (ev.target && ev.target.id === 'registro') registroCerrar(); });
 // Mensajes del service worker: llegó un aviso (trae el número) o se tocó una notificación
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', function (ev) {
     var d = ev.data || {};
-    if (d.registro !== undefined && !RG.abierto) registroCuenta(d.registro);
+    if (d.registro !== undefined) { if (RG.abierto) registroAbrir(); else registroCuenta(d.registro); }
     if ((d.registro !== undefined || d.abrir) && document.visibilityState === 'visible' && typeof refrescarEstado === 'function') refrescarEstado();
     if (d.abrir === 'registro') registroAbrir();
   });
@@ -749,7 +774,7 @@ function aviso(texto) {
 }
 function recibir(res) {
   E = res; falla = ''; estadoN++;
-  registroCuenta(res && res.registro ? res.registro.noVistos : null);
+  registroDelServidor(res && res.registro ? res.registro.noVistos : null, res && res._ep);
   if (res && res.novedades) novedadesMostrar(res.novedades);
   try {
     localStorage.setItem('gc_base', JSON.stringify({ actual: res.actual, siguiente: res.siguiente, abiertos: res.abiertos,
