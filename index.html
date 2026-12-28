@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Gastos casa">
 <meta name="theme-color" content="#f3f1e8">
-<meta name="version" content="27">
+<meta name="version" content="28">
 <meta name="robots" content="noindex, nofollow">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icono-180.png">
@@ -741,7 +741,7 @@ var ICONOS = [
 function nuevo() { return { pago: '', importe: '', concepto: '', detalle: '', mes: '', fecha: '', cuotas: 1 }; }
 function pagoNuevo() { return { pago: '', dolares: '', tc: '', tcMano: false, estado: '', fecha: '', mes: '' }; }
 function transfNueva() { return { abierto: false, de: '', importe: '', fecha: '', detalle: '', cid: '' }; }
-function deudaNueva() { return { abierto: false, de: '', monto: '', cuotas: 1, desde: '', detalle: '', cid: '' }; }
+function deudaNueva() { return { abierto: false, de: '', monto: '', cuotas: 1, desde: '', detalle: '', cid: '', hecha: null }; }
 function prestamoNuevo() { return { abierto: false, quien: '', moneda: 'Dólares', monto: '', tc: '', tcMano: false, fecha: '', estado: '', fila: 0, antes: 0 }; }
 function hayPrestamos() { return !!(E && E.prestamos && E.prestamos.hay); }
 function asistente() { return { g: nuevo(), paso: 'pago', volver: false, id: '', orig: null }; }
@@ -1120,6 +1120,7 @@ function pintarCargar() {
       '<button class="btn fant" data-a="vista" data-v="resumen">Ver resumen</button>';
     return;
   }
+  if (wd.abierto) { pintarDeuda(c); return; }
   pintarAsistente(c, wn);
 }
 
@@ -1146,6 +1147,7 @@ function pintarAsistente(c, w) {
     if ((ed && w.orig.pago === PAGO_PRESTAMO) || (E.prestamos && E.prestamos.deuda > 0.005)) t += opcion('pago', PAGO_PRESTAMO, g.pago === PAGO_PRESTAMO, avatar(PAGO_PRESTAMO), 'No entra en el reparto del mes');
     t += opcion('pago', PAGO_REGALO, g.pago === PAGO_REGALO, avatar(PAGO_REGALO), 'Nos lo regalaron: no entra en el reparto');
     t += '</div>';
+    if (!ed && E.integrantes.length === 2) t += '<button class="btn" data-a="deu-abrir">Anotar una deuda entre nosotros</button>';
   } else if (paso === 'importe') {
     t += '<h1>¿Cuánto?</h1><div class="monto"><span>$</span>' +
       '<input id="in-importe" data-num inputmode="decimal" autocomplete="off" value="' + miles(g.importe) + '"></div>' +
@@ -1311,7 +1313,6 @@ function pintarResumen() {
 
   $('v-resumen').innerHTML = t;
   pintarReparto();
-  ecoDeuda();
 }
 
 // Transferencias de un cierre y lo que quedó pendiente. En el último cierre se pueden anotar y borrar;
@@ -1362,11 +1363,12 @@ function ecoTransf() {
   eco.textContent = wt.de + ' le transfirió a ' + I[1 - I.indexOf(wt.de)] + '. Después de esto: ' + (queda ? textoPendiente(queda) : 'quedan a mano') + '.';
 }
 
-// Deudas de uno a otro: las que todavía tienen cuotas en meses sin cerrar, y el formulario para anotar una
+// Deudas vigentes en Resumen: las que todavía tienen cuotas en meses sin cerrar. Se anotan desde Cargar
 function tarjetaDeudas() {
   if (E.integrantes.length !== 2) return '';
-  var t = '<div class="card" id="deudas"><h2>Deudas entre nosotros</h2>', ab = claveDe(E.abiertos[0] || E.siguiente);
+  var t = '<div class="card" id="deudas"><h2>Deudas vigentes</h2>', ab = claveDe(E.abiertos[0] || E.siguiente);
   var ds = (E.deudas || []).filter(function (x) { return !x.borrada && sumaMes(claveDe(x.desde), x.cuotas - 1) >= ab; });
+  if (!ds.length) return '';
   ds.forEach(function (x) {
     var n = cuotaDeuda(x, mesSel), ini = claveDe(x.desde), faltan = 0;
     for (var i = 0; i < x.cuotas; i++) if (sumaMes(ini, i) >= ab) faltan++;
@@ -1374,26 +1376,41 @@ function tarjetaDeudas() {
       '<div class="meta">' + punto(x.de) + (x.cuotas > 1 ? (n ? 'cuota ' + n + ' de ' + x.cuotas : x.cuotas + ' cuotas desde ' + esc(x.desde)) + ' · faltan ' + pesos(x.cuota * faltan) : esc(x.desde)) + '</div></div>' +
       '<div class="der"><b>' + pesos(x.cuota) + '</b><br><button class="enlace" data-a="deu-borrar" data-v="' + esc(x.id) + '">Borrar</button></div></div>';
   });
-  if (!ds.length && !wd.abierto) t += '<p class="mut chico">Lo que uno le debe entero al otro. No se reparte: se suma al cierre de cada mes.</p>';
-  if (!wd.abierto) return t + '<button class="btn" data-a="deu-abrir">Anotar deuda</button></div>';
-  t += '<div class="campo"><span>Quién debe</span><div class="chips">';
+  return t + '</div>';
+}
+// Anotar una deuda, desde Cargar
+function pintarDeuda(c) {
+  var h = wd.hecha, t = '', des = desdeDeuda();
+  if (h) {
+    c.innerHTML = '<div class="listo"><div class="tilde">' + TILDE + '</div><h1>Deuda anotada</h1><p class="grande">' + pesos(h.cuota) + '</p>' +
+      '<p class="mut">' + esc(h.texto) + '</p></div>' +
+      '<button class="btn prim" data-a="deu-cerrar">Cargar un gasto</button>' +
+      '<button class="btn fant" data-a="vista" data-v="resumen">Ver resumen</button>';
+    return;
+  }
+  t += '<div class="tope"><button class="volver" data-a="deu-cerrar">' + CHEVRON + 'Atrás</button></div>' +
+    '<div class="paso" id="deuda-nueva"><h1>Anotar deuda</h1>' +
+    '<p class="mut chico">Lo que uno le debe entero al otro. No se reparte: se suma al cierre de cada mes.</p><div class="card">' +
+    '<div class="campo"><span>Quién debe</span><div class="chips">';
   E.integrantes.forEach(function (n) { t += '<button type="button" class="chip" data-a="deu-de" data-v="' + esc(n) + '">' + esc(n) + '</button>'; });
   t += '</div></div>' +
     '<label class="campo"><span id="deu-monto-t"></span><input id="deu-monto" data-num inputmode="decimal" autocomplete="off" placeholder="$" value="' + miles(wd.monto) + '"></label>' +
     '<label class="campo"><span>Cuotas</span><select id="deu-cuotas">';
-  for (var c = 1; c <= 48; c++) t += '<option value="' + c + '"' + (c === wd.cuotas ? ' selected' : '') + '>' + (c === 1 ? 'Una sola vez' : c + ' meses') + '</option>';
+  for (var q = 1; q <= 48; q++) t += '<option value="' + q + '"' + (q === wd.cuotas ? ' selected' : '') + '>' + (q === 1 ? 'Una sola vez' : q + ' meses') + '</option>';
   t += '</select></label><label class="campo"><span id="deu-desde-t"></span><select id="deu-desde">';
-  mesesDeuda().forEach(function (m) { t += '<option value="' + esc(m) + '"' + (m === wd.desde ? ' selected' : '') + '>' + esc(m) + '</option>'; });
-  return t + '</select></label>' +
+  mesesDeuda().forEach(function (m) { t += '<option value="' + esc(m) + '"' + (m === des ? ' selected' : '') + '>' + esc(m) + '</option>'; });
+  c.innerHTML = t + '</select></label>' +
     '<label class="campo"><span>Detalle</span><input id="deu-detalle" maxlength="120" autocomplete="off" placeholder="Opcional" value="' + esc(wd.detalle) + '"></label>' +
-    '<p class="mut chico" id="deu-eco"></p>' +
-    '<div class="pie"><button class="btn atras" data-a="deu-cerrar">Cancelar</button><button class="btn prim" data-a="deu-guardar">Anotar</button></div></div>';
+    '<p class="mut chico" id="deu-eco"></p></div><button class="btn prim" data-a="deu-guardar">Anotar deuda</button></div>';
+  ecoDeuda();
 }
+// Mientras no se elija otro, el mes en curso
+function desdeDeuda() { return mesesDeuda().indexOf(wd.desde) >= 0 ? wd.desde : E.actual; }
 function mesesDeuda() { return E.abiertos.concat([E.siguiente, etiquetaDeClave(sumaMes(claveDe(E.siguiente), 1))]); }
 function textoDeuda() {
-  var m = Number(wd.monto) || 0, n = wd.cuotas;
-  return wd.de + ' le debe a ' + E.integrantes[1 - E.integrantes.indexOf(wd.de)] + ' ' + pesos(m) + (n > 1 ? ' por mes durante ' + n + ' meses (' + pesos(m * n) + ' en total), de ' + wd.desde + ' a ' +
-    etiquetaDeClave(sumaMes(claveDe(wd.desde), n - 1)) + '. Cada cuota se suma al cierre de su mes.' : '. Se suma al cierre de ' + wd.desde + '.');
+  var m = Number(wd.monto) || 0, n = wd.cuotas, des = desdeDeuda();
+  return wd.de + ' le debe a ' + E.integrantes[1 - E.integrantes.indexOf(wd.de)] + ' ' + pesos(m) + (n > 1 ? ' por mes durante ' + n + ' meses (' + pesos(m * n) + ' en total), de ' + des + ' a ' +
+    etiquetaDeClave(sumaMes(claveDe(des), n - 1)) + '. Cada cuota se suma al cierre de su mes.' : '. Se suma al cierre de ' + des + '.');
 }
 function ecoDeuda() {
   var eco = $('deu-eco');
@@ -2037,6 +2054,7 @@ function accion(a, v) {
   if (a === 'vista') {
     vista = v; we = null;
     if (v === 'cargar' && enviado) { enviado = null; }
+    if (v === 'cargar' && wd.hecha) wd = deudaNueva();
     pintar();
     if (v !== 'cargar') {
       llamar('apiEstado', undefined, function () { if (vista === v && !escribiendo()) pintar(); }, true,
@@ -2153,17 +2171,23 @@ function accion(a, v) {
   }
   else if (a === 'deu-abrir') {
     wd = deudaNueva();
-    wd.abierto = true; wd.cid = 'd' + nuevoCid().slice(1); wd.desde = mesesDeuda().indexOf(mesSel) >= 0 ? mesSel : E.actual;
+    wd.abierto = true; wd.cid = 'd' + nuevoCid().slice(1);
     pintar();
+    window.scrollTo(0, 0);
   }
   else if (a === 'deu-cerrar') { wd = deudaNueva(); pintar(); }
   else if (a === 'deu-de') { wd.de = v; ecoDeuda(); }
   else if (a === 'deu-guardar') {
     if (E.integrantes.indexOf(wd.de) < 0) { aviso('Elegí quién debe.'); return; }
     if (!(Number(wd.monto) > 0)) { aviso('Poné el monto.'); return; }
-    var argD = { cid: wd.cid, de: wd.de, cuota: Number(wd.monto), cuotas: wd.cuotas, desde: wd.desde, detalle: wd.detalle.trim() };
-    confirmar('¿Anotar esta deuda?', textoDeuda(), 'Anotar', function () {
-      llamar('apiNuevaDeuda', argD, function () { wd = deudaNueva(); aviso('Deuda anotada.'); pintar(); });
+    if (E.parcial) { aviso('Esperá un segundo, se están cargando los datos.'); return; }
+    var argD = { cid: wd.cid, de: wd.de, cuota: Number(wd.monto), cuotas: wd.cuotas, desde: desdeDeuda(), detalle: wd.detalle.trim() }, txD = textoDeuda();
+    confirmar('¿Anotar esta deuda?', txD, 'Anotar', function () {
+      llamar('apiNuevaDeuda', argD, function () {
+        wd = deudaNueva();
+        if (vista === 'cargar') { wd.abierto = true; wd.hecha = { cuota: argD.cuota, texto: txD }; window.scrollTo(0, 0); } else aviso('Deuda anotada.');
+        pintar();
+      });
     });
   }
   else if (a === 'deu-borrar') {
